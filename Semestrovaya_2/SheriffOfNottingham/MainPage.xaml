@@ -90,6 +90,9 @@
                                 <Entry Grid.Row="1" x:Name="ServerIpEntry" Text="127.0.0.1" ReturnType="Next"/>
                                 <Entry Grid.Row="1" Grid.Column="1" x:Name="ServerPortEntry" Text="8888" Keyboard="Numeric"/>
                             </Grid>
+                            <Label Text="Отпечаток сервера · SHA-256" Style="{StaticResource Caption}"/>
+                            <Entry x:Name="FingerprintEntry" Placeholder="На этом ПК — автоматически"
+                                   IsSpellCheckEnabled="False" IsTextPredictionEnabled="False"/>
                             <Button x:Name="ConnectButton" Style="{StaticResource Action}" Text="Подключиться" HeightRequest="52"
                                     Margin="0,8,0,0" Clicked="OnConnectClicked"/>
                             <Label x:Name="StatusLabel" IsVisible="False" HorizontalTextAlignment="Center" TextColor="#903826"/>

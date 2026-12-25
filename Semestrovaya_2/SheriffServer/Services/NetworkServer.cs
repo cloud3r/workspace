@@ -1,5 +1,9 @@
 ﻿using System.Net;
 using System.Net.Sockets;
+using System.Net.Security;
+using System.Security.Authentication;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
 using SheriffServer.Models;
@@ -11,10 +15,10 @@ public class NetworkServer
 {
     private readonly TcpListener _listener;
     private readonly List<Player> _players = new();
-    private readonly List<TcpClient> _clients = new();
+    private readonly X509Certificate2 _certificate;
     private readonly object _playersLock = new();
     private readonly CardDeck _deck = new();
-    private readonly Dictionary<TcpClient, Player> _playerConnections = new();
+    private readonly Dictionary<SslStream, Player> _playerConnections = new();
     private int _currentMarketPlayerIndex = 0;
     private int _sheriffIndex = 0;
     private bool _bagsSentToSheriff;
@@ -23,17 +27,34 @@ public class NetworkServer
     private bool _finished;
 
     // Для локальных проверок сервер может слушать только loopback на свободном порту.
-    public NetworkServer(IPAddress address, int port) => _listener = new TcpListener(address, port);
-    public int Port => ((IPEndPoint)_listener.LocalEndpoint).Port;
-
-    public NetworkServer(int port)
+    public NetworkServer(IPAddress address, int port, X509Certificate2 certificate)
     {
-        _listener = new TcpListener(IPAddress.Any, port);
+        _listener = new TcpListener(address, port);
+        _certificate = certificate;
     }
 
-    public async Task StartAsync()
+    public int Port => ((IPEndPoint)_listener.LocalEndpoint).Port;
+    public string Fingerprint => _certificate.GetCertHashString(HashAlgorithmName.SHA256);
+
+    public async Task StartAsync(bool publishLocalFingerprint = false)
     {
         _listener.Start();
+
+        // Публикуем отпечаток только после успешного захвата порта.
+        Console.WriteLine($"SHA-256 сервера: {Fingerprint}");
+        if (publishLocalFingerprint)
+        {
+            try
+            {
+                string path = GameTls.FingerprintPath(Port);
+                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                File.WriteAllText(path, Fingerprint);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                Console.WriteLine("Введите отпечаток вручную. Не удалось сохранить его в профиле пользователя.");
+            }
+        }
 
         Console.WriteLine("Сервер запущен! Ожидание игроков...");
 
@@ -41,26 +62,36 @@ public class NetworkServer
         {
             TcpClient client = await _listener.AcceptTcpClientAsync();
 
-            Console.WriteLine($"Подключился игрок: {client.Client.RemoteEndPoint}");
-
             _ = HandleClientAsync(client);
         }
     }
 
-    private async Task HandleClientAsync(TcpClient client)
+    private async Task HandleClientAsync(TcpClient socket)
     {
         Player? connectedPlayer = null;
 
-        lock (_playersLock)
+        using (socket)
+        using (var client = new SslStream(socket.GetStream()))
         {
-            _clients.Add(client);
-        }
+            // Рукопожатие проходит вне очереди ходов. В рассылки попадают только участники после Join.
+            try
+            {
+                using var timeout = new CancellationTokenSource(GameTls.Timeout);
+                await client.AuthenticateAsServerAsync(new SslServerAuthenticationOptions
+                {
+                    ServerCertificate = _certificate,
+                    EnabledSslProtocols = GameTls.Versions,
+                    AllowRenegotiation = false,
+                    AllowTlsResume = false
+                }, timeout.Token);
+            }
+            catch (Exception ex) when (ex is AuthenticationException or IOException or OperationCanceledException)
+            {
+                Console.WriteLine($"Соединение отклонено при установке TLS: {ex.Message}");
+                return;
+            }
 
-        using (client)
-        {
-            NetworkStream stream = client.GetStream();
-
-            using StreamReader reader = new StreamReader(stream, Encoding.UTF8);
+            using var reader = new StreamReader(client, Encoding.UTF8, leaveOpen: true);
 
             try
             {
@@ -68,12 +99,10 @@ public class NetworkServer
                 {
                     string? message = await reader.ReadLineAsync();
 
-                    Console.WriteLine($"Получено сообщение: {message}");
-
                     if (message == null)
                         break;
 
-                    JsonDocument document = JsonDocument.Parse(message);
+                    using JsonDocument document = JsonDocument.Parse(message);
 
                     string? type = document.RootElement
                         .GetProperty("type")
@@ -159,7 +188,7 @@ public class NetworkServer
                                 }
                             }
 
-                            List<KeyValuePair<TcpClient, Player>> connections;
+                            List<KeyValuePair<SslStream, Player>> connections;
 
                             lock (_playersLock)
                             {
@@ -243,36 +272,37 @@ public class NetworkServer
                     await SendStateAsync();
                 }
             }
+            catch (IOException) when (connectedPlayer == null)
+            {
+                // Клиент мог отклонить сертификат до отправки Join.
+                Console.WriteLine("Соединение закрыто до регистрации игрока.");
+            }
             catch (Exception ex)
             {
                 Console.WriteLine($"Ошибка соединения: {ex.Message}");
             }
             finally
             {
-                using var departure = await _room.EnterAsync();
-                if (connectedPlayer != null && _round > 0)
-                    ResetTable();
-
-                lock (_playersLock)
-                {
-                    _clients.Remove(client);
-                    _playerConnections.Remove(client);
-
-                    if (connectedPlayer != null)
-                    {
-                        _players.Remove(connectedPlayer);
-                    }
-                }
-
-                Console.WriteLine("Игрок отключился.");
-
-                if (_players.Count == 0)
-                    _finished = false;
-
-                await SendPlayersAsync();
-                await SendStateAsync();
+                // Незавершённый вход не меняет список участников и не вызывает рассылок.
+                if (connectedPlayer != null)
+                    await RemovePlayerAsync(client, connectedPlayer);
             }
         }
+    }
+
+    private async Task RemovePlayerAsync(SslStream client, Player player)
+    {
+        using var departure = await _room.EnterAsync();
+        if (_round > 0) ResetTable();
+        lock (_playersLock)
+        {
+            _playerConnections.Remove(client);
+            _players.Remove(player);
+        }
+        Console.WriteLine("Игрок отключился.");
+        if (_players.Count == 0) _finished = false;
+        await SendPlayersAsync();
+        await SendStateAsync();
     }
 
     // Фазу определяем по выполненным действиям. Отдельный счётчик ходов здесь не нужен.
@@ -324,7 +354,7 @@ public class NetworkServer
             byte[] bytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(message) + "\n");
             try
             {
-                await client.GetStream().WriteAsync(bytes);
+                await client.WriteAsync(bytes);
             }
             catch (Exception ex) when (ex is IOException or SocketException or InvalidOperationException)
             {
@@ -371,20 +401,18 @@ public class NetworkServer
 
         byte[] bytes = Encoding.UTF8.GetBytes(json + "\n");
 
-        List<TcpClient> clients;
+        List<SslStream> clients;
 
         lock (_playersLock)
         {
-            clients = _clients.ToList();
+            clients = _playerConnections.Keys.ToList();
         }
 
-        foreach (TcpClient client in clients)
+        foreach (SslStream client in clients)
         {
             try
             {
-                NetworkStream stream = client.GetStream();
-
-                await stream.WriteAsync(bytes);
+                await client.WriteAsync(bytes);
             }
             catch
             {
@@ -405,18 +433,18 @@ public class NetworkServer
 
         byte[] bytes = Encoding.UTF8.GetBytes(json + "\n");
 
-        List<TcpClient> clients;
+        List<SslStream> clients;
 
         lock (_playersLock)
         {
-            clients = _clients.ToList();
+            clients = _playerConnections.Keys.ToList();
         }
 
-        foreach (TcpClient client in clients)
+        foreach (SslStream client in clients)
         {
             try
             {
-                await client.GetStream().WriteAsync(bytes);
+                await client.WriteAsync(bytes);
             }
             catch
             {
@@ -427,7 +455,7 @@ public class NetworkServer
 
     private async Task SendRolesAsync()
     {
-        List<(TcpClient Client, bool IsSheriff)> roles;
+        List<(SslStream Client, bool IsSheriff)> roles;
         lock (_playersLock)
         {
             roles = _playerConnections
@@ -446,7 +474,7 @@ public class NetworkServer
             byte[] bytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(message) + "\n");
             try
             {
-                await client.GetStream().WriteAsync(bytes);
+                await client.WriteAsync(bytes);
             }
             catch (Exception ex) when (ex is IOException or SocketException or InvalidOperationException)
             {
@@ -455,7 +483,7 @@ public class NetworkServer
         }
     }
 
-    private async Task SendHandAsync(TcpClient client, Player player)
+    private async Task SendHandAsync(SslStream client, Player player)
     {
         NetworkMessage<List<Card>> message = new NetworkMessage<List<Card>>
         {
@@ -467,10 +495,10 @@ public class NetworkServer
 
         byte[] bytes = Encoding.UTF8.GetBytes(json + "\n");
 
-        await client.GetStream().WriteAsync(bytes);
+        await client.WriteAsync(bytes);
     }
 
-    private async Task HandleMarketAsync(TcpClient client, MarketData data)
+    private async Task HandleMarketAsync(SslStream client, MarketData data)
     {
         Player? player;
         
@@ -552,7 +580,7 @@ public class NetworkServer
     }
 
     // Только торговец получает свою оставшуюся руку. При отказе возвращаем null и сохраняем выбор.
-    private async Task SendBagResultAsync(TcpClient client, Player? player = null)
+    private async Task SendBagResultAsync(SslStream client, Player? player = null)
     {
         var message = new NetworkMessage<List<Card?>>
         {
@@ -561,10 +589,10 @@ public class NetworkServer
         };
 
         byte[] bytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(message) + "\n");
-        await client.GetStream().WriteAsync(bytes);
+        await client.WriteAsync(bytes);
     }
 
-    private async Task HandleBagAsync(TcpClient client, BagData data)
+    private async Task HandleBagAsync(SslStream client, BagData data)
     {
         Player? player;
         
@@ -666,7 +694,7 @@ public class NetworkServer
                 listReadyBags.Add(info);
             }
             
-            TcpClient? sheriffClient = null;
+            SslStream? sheriffClient = null;
             
             foreach (var players in _playerConnections)
             {
@@ -687,8 +715,7 @@ public class NetworkServer
                 
                 string jsonMessage = JsonSerializer.Serialize(message);
                 byte[] jsonBytes = Encoding.UTF8.GetBytes(jsonMessage+"\n");
-                NetworkStream stream = sheriffClient.GetStream();
-                await stream.WriteAsync(jsonBytes, 0, jsonBytes.Length);
+                await sheriffClient.WriteAsync(jsonBytes, 0, jsonBytes.Length);
             }
         }
     }
@@ -703,31 +730,29 @@ public class NetworkServer
 
         string json = JsonSerializer.Serialize(message);
 
-        List<TcpClient> clients;
+        List<SslStream> clients;
 
         lock (_playersLock)
         {
-            clients = _clients.ToList();
+            clients = _playerConnections.Keys.ToList();
         }
 
-        foreach (TcpClient client in clients)
+        foreach (SslStream client in clients)
         {
-            if (!client.Connected)
+            if (!client.CanWrite)
                 continue;
 
             try
             {
-                NetworkStream stream = client.GetStream();
-
                 byte[] data = Encoding.UTF8.GetBytes(json + "\n");
 
-                await stream.WriteAsync(data);
+                await client.WriteAsync(data);
             }
             catch {}
         }
     }
     
-    private async Task HandleInspectAsync(TcpClient client, InspectData inspectMessageData)
+    private async Task HandleInspectAsync(SslStream client, InspectData inspectMessageData)
     {
         Player? sheriff;
 
@@ -792,7 +817,7 @@ public class NetworkServer
         
         seller.HasBeenInspected = true;
         
-        TcpClient? sheriffClient = null;
+        SslStream? sheriffClient = null;
 
         foreach (var player in _playerConnections)
         {
@@ -813,8 +838,7 @@ public class NetworkServer
             
             string jsonMessage = JsonSerializer.Serialize(msg);
             byte[] jsonBytes = Encoding.UTF8.GetBytes(jsonMessage + "\n");
-            NetworkStream stream = sheriffClient.GetStream();
-            await stream.WriteAsync(jsonBytes, 0, jsonBytes.Length);
+            await sheriffClient.WriteAsync(jsonBytes, 0, jsonBytes.Length);
         }  
         
         if (AllBagsProcessed())
@@ -823,7 +847,7 @@ public class NetworkServer
         }
     }
 
-    private async Task HandleSkipInspectAsync(TcpClient client, InspectData inspectMessageData)
+    private async Task HandleSkipInspectAsync(SslStream client, InspectData inspectMessageData)
     {
         Player? sheriff;
         lock (_playersLock)
@@ -894,9 +918,9 @@ public class NetworkServer
             try
             {
                 byte[] bytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(message) + "\n");
-                await client.GetStream().WriteAsync(bytes);
-                // Завершаем только отправку. Клиент прочитает итог и закроет свою сторону TCP.
-                client.Client.Shutdown(SocketShutdown.Send);
+                await client.WriteAsync(bytes);
+                // После итогов передаём TLS-уведомление о завершении потока.
+                await client.ShutdownAsync();
             }
             catch (Exception ex) when (ex is IOException or SocketException or InvalidOperationException)
             {
@@ -1020,21 +1044,7 @@ public class NetworkServer
 
     private async Task SendHandsAsync()
     {
-        foreach (var player in _playerConnections.Values)
-        {
-            var hand = player.Hand;
-
-            NetworkMessage<List<Card>> message = new NetworkMessage<List<Card>>
-            {
-                Type = "Hand",
-                Data = hand
-            };
-            
-            string json = JsonSerializer.Serialize(message);
-            byte[] messageBytes = Encoding.UTF8.GetBytes(json + "\n");
-            TcpClient client = _playerConnections.FirstOrDefault(x => x.Value == player).Key;
-            NetworkStream stream = client.GetStream();
-            await stream.WriteAsync(messageBytes, 0, messageBytes.Length);
-        }
+        foreach (var (client, player) in _playerConnections)
+            await SendHandAsync(client, player);
     }
 }

@@ -1,5 +1,10 @@
 ﻿using System.Net.Sockets;
 using System.Text;
+using System.Net;
+using System.Net.Security;
+using System.Security.Authentication;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
 using SheriffOfNottingham.Models;
 using Sheriff.Protocol;
@@ -9,8 +14,8 @@ namespace SheriffOfNottingham.Services;
 
 public class NetworkService
 {
-    private TcpClient? _client;
-    private StreamWriter? _writer;
+    private SslStream? _stream;
+    private readonly SemaphoreSlim _sendLock = new(1, 1);
 
     public event Action<List<PlayerInfo>>? PlayersReceived;
     public event Action<string>? ConnectionStatusChanged;
@@ -25,50 +30,99 @@ public class NetworkService
     public event Action<bool>? BagResultReceived;
     public event Action<List<Card>>? InspectResultReceived;
 
-    public async Task ConnectAsync(string ip, int port, string nickname, string email)
+    public async Task ConnectAsync(string ip, int port, string nickname, string email,
+        string? fingerprint = null)
     {
+        var socket = new TcpClient();
+        SslStream? stream = null;
         try
         {
-            _client = new TcpClient();
-
-            await _client.ConnectAsync(ip, port);
-
-            NetworkStream stream = _client.GetStream();
-            
-            StreamReader reader = new StreamReader(stream, Encoding.UTF8);
-
-            _ = ReceiveMessagesAsync(reader);
-
-            _writer = new StreamWriter(stream, Encoding.UTF8)
+            using var timeout = new CancellationTokenSource(GameTls.Timeout);
+            await socket.ConnectAsync(ip, port, timeout.Token);
+            var remote = (IPEndPoint)socket.Client.RemoteEndPoint!;
+            byte[] expected = ReadFingerprint(remote, fingerprint);
+            stream = new SslStream(socket.GetStream());
+            await stream.AuthenticateAsClientAsync(new SslClientAuthenticationOptions
             {
-                AutoFlush = true
-            };
+                TargetHost = GameTls.ServiceName,
+                EnabledSslProtocols = GameTls.Versions,
+                AllowRenegotiation = false,
+                AllowTlsResume = false,
+                RemoteCertificateValidationCallback = (_, cert, chain, errors) =>
+                    VerifyServer(cert, chain, errors, expected)
+            }, timeout.Token);
 
-            ConnectionStatusChanged?.Invoke("Подключено к серверу!");
-
+            // Ник и почта уходят только после проверки сертификата и установки шифрования.
+            _stream = stream;
             await SendJoinAsync(nickname, email);
+            ConnectionStatusChanged?.Invoke("Подключено по TLS");
+            _ = ReceiveMessagesAsync(socket, stream);
         }
         catch (Exception ex)
         {
-            ConnectionStatusChanged?.Invoke($"Ошибка подключения: {ex.Message}");
+            _stream = null;
+            stream?.Dispose();
+            socket.Dispose();
+            string reason = ex switch
+            {
+                AuthenticationException => "Не удалось установить TLS. Проверьте отпечаток сервера.",
+                OperationCanceledException => "Истекло время подключения.",
+                _ => ex.Message
+            };
+            ConnectionStatusChanged?.Invoke($"Ошибка подключения: {reason}");
         }
+    }
+
+    private static byte[] ReadFingerprint(IPEndPoint remote, string? fingerprint)
+    {
+        // Смотрим фактический адрес соединения, в том числе IPv4 внутри IPv6.
+        var address = remote.Address;
+        if (address.IsIPv4MappedToIPv6) address = address.MapToIPv4();
+        if (string.IsNullOrWhiteSpace(fingerprint) && IPAddress.IsLoopback(address))
+        {
+            string path = GameTls.FingerprintPath(remote.Port);
+            if (File.Exists(path)) fingerprint = File.ReadAllText(path);
+        }
+
+        string hex = fingerprint?.Trim() ?? "";
+        if (hex.Length != 64 || !hex.All(Uri.IsHexDigit))
+            throw new FormatException("Введите отпечаток SHA-256 из консоли сервера (64 символа).");
+        return Convert.FromHexString(hex);
+    }
+
+    private static bool VerifyServer(X509Certificate? certificate, X509Chain? chain,
+        SslPolicyErrors errors, byte[] expected)
+    {
+        // Для самоподписанного сертификата допустим только неизвестный корень.
+        // Имя, срок действия и точный отпечаток проверяем при каждом подключении.
+        return certificate is X509Certificate2 server && chain != null
+            && (errors & ~SslPolicyErrors.RemoteCertificateChainErrors) == SslPolicyErrors.None
+            && chain.ChainStatus.All(s => (s.Status & ~X509ChainStatusFlags.UntrustedRoot) == 0)
+            && DateTime.UtcNow >= server.NotBefore.ToUniversalTime()
+            && DateTime.UtcNow <= server.NotAfter.ToUniversalTime()
+            && CryptographicOperations.FixedTimeEquals(expected, server.GetCertHash(HashAlgorithmName.SHA256));
     }
 
     public async Task SendAsync(string message)
     {
-        if (_writer == null)
-            return;
+        var stream = _stream;
+        if (stream == null) return;
 
-        await _writer.WriteLineAsync(message);
+        // SslStream допускает лишь одну запись одновременно. Строки команд не перемешиваются.
+        await _sendLock.WaitAsync();
+        try
+        {
+            await stream.WriteAsync(Encoding.UTF8.GetBytes(message + "\n"));
+        }
+        finally
+        {
+            _sendLock.Release();
+        }
     }
 
     public void Disconnect()
     {
-        _writer?.Dispose();
-        _client?.Close();
-
-        _writer = null;
-        _client = null;
+        _stream?.Close();
 
         ConnectionStatusChanged?.Invoke("Отключено от сервера");
     }
@@ -95,8 +149,9 @@ public class NetworkService
         await SendAsync(json);
     }
     
-    private async Task ReceiveMessagesAsync(StreamReader reader)
+    private async Task ReceiveMessagesAsync(TcpClient socket, SslStream stream)
     {
+        using var reader = new StreamReader(stream, Encoding.UTF8, leaveOpen: true);
         try
         {
             while (true)
@@ -106,8 +161,6 @@ public class NetworkService
                 if (json == null)
                     break;
 
-                Console.WriteLine($"Получено от сервера: {json}");
-
                 NetworkMessage<JsonElement>? message =
                     JsonSerializer.Deserialize<NetworkMessage<JsonElement>>(json);
                 
@@ -115,7 +168,10 @@ public class NetworkService
                 if (message?.Type == "GameOver" && message.Data.Deserialize<GameResult>() is { } result)
                 {
                     GameOverReceived?.Invoke(result);
-                    _client?.Close();
+                    // Дожидаемся close_notify сервера, иначе непрочитанные данные вызовут сброс TCP.
+                    using var timeout = new CancellationTokenSource(GameTls.Timeout);
+                    await reader.ReadLineAsync(timeout.Token);
+                    await stream.ShutdownAsync();
                     return;
                 }
 
@@ -203,7 +259,14 @@ public class NetworkService
         }
         finally
         {
-            ConnectionClosed?.Invoke();
+            stream.Dispose();
+            socket.Dispose();
+            // Завершение старого чтения не должно закрыть уже открытое новое соединение.
+            if (ReferenceEquals(_stream, stream))
+            {
+                _stream = null;
+                ConnectionClosed?.Invoke();
+            }
         }
     }
     
@@ -230,7 +293,7 @@ public class NetworkService
 
     public async Task SendBagAsync(List<int> cardIndexes, string announcedProduct)
     {
-        if (_writer == null)
+        if (_stream == null)
             throw new InvalidOperationException("Нет подключения к серверу.");
 
         // Копируем выбор до отправки, так как при обновлении руки интерфейс очищает список.

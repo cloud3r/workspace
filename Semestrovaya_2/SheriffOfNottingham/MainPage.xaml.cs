@@ -110,7 +110,7 @@ public partial class MainPage : ContentPage
         ConnectButton.IsEnabled = false;
         StatusLabel.Text = "Подключаемся…";
         StatusLabel.IsVisible = true;
-        await _networkService.ConnectAsync(ip, port, nickname, email);
+        await _networkService.ConnectAsync(ip, port, nickname, email, FingerprintEntry.Text);
     }
 
     private void OnLeaveClicked(object sender, EventArgs e) => _networkService.Disconnect();

@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Sockets;
 using Sheriff.Protocol;
 using SheriffOfNottingham.Models;
 using SheriffOfNottingham.Services;
@@ -6,9 +7,41 @@ using SheriffServer.Services;
 
 // Запуск из Semestrovaya_2: dotnet run --project GameChecks
 // Подключаем настоящие сетевые клиенты без графической оболочки и без внешней сети.
-var server = new NetworkServer(IPAddress.Loopback, 0);
+using var certificate = ServerCertificate.Create();
+var server = new NetworkServer(IPAddress.Loopback, 0, certificate);
 var running = server.StartAsync();
 if (running.IsCompleted) await running;
+
+// Старый клиент без TLS не должен получить список игроков или занять место.
+using (var plain = new TcpClient())
+using (var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5)))
+{
+    await plain.ConnectAsync(IPAddress.Loopback, server.Port, timeout.Token);
+    var wire = plain.GetStream();
+    await wire.WriteAsync("{\"type\":\"Join\",\"data\":{\"nickname\":\"plain\",\"email\":\"p@example.org\"}}\n"u8.ToArray(), timeout.Token);
+    try
+    {
+        byte[] first = new byte[1];
+        // TLS может вернуть предупреждение (тип записи 21) перед закрытием.
+        if (await wire.ReadAsync(first, timeout.Token) != 0 && first[0] != 21)
+            throw new Exception("Сервер ответил на открытый Join игровыми данными");
+    }
+    catch (IOException)
+    {
+        // Система может сбросить TCP вместо обычного окончания потока.
+    }
+}
+
+// Подменяем одну цифру корректного отпечатка. До отправки Join дело дойти не должно.
+var probe = new NetworkService();
+string? status = null;
+probe.ConnectionStatusChanged += value => status = value;
+string wrong = (server.Fingerprint[0] == '0' ? "1" : "0") + server.Fingerprint[1..];
+await probe.ConnectAsync("127.0.0.1", server.Port, "Проверка", "test@example.org", wrong);
+if (status?.Contains("Не удалось установить TLS") != true)
+    throw new Exception("Клиент принял неверный отпечаток");
+Console.WriteLine("PASS: открытый Join и неверный отпечаток отклонены.");
+
 var clients = Enumerable.Range(0, 4).Select(_ => new NetworkService()).ToArray();
 var states = new GameState?[4];
 var hands = new List<Card>[4];
@@ -35,7 +68,8 @@ for (int i = 0; i < clients.Length; i++)
     client.HandReceived += h => hands[seat] = h;
     client.BagsReceived += list => { if (list.Count == 3) Interlocked.Increment(ref bags); };
     client.BagResultReceived += ok => { if (!ok) Interlocked.Increment(ref rejected); };
-    await client.ConnectAsync("127.0.0.1", server.Port, $"Игрок {i}", $"p{i}@example.org");
+    client.ConnectionStatusChanged += value => Console.WriteLine(value);
+    await client.ConnectAsync("127.0.0.1", server.Port, $"Игрок {i}", $"p{i}@example.org", server.Fingerprint);
     await WaitFor(() => states[seat]?.YourIndex == seat, "место игрока");
 }
 
@@ -83,16 +117,18 @@ clients[3].StateReceived += s => states[3] = s;
 clients[3].HandReceived += h => hands[3] = h;
 var results = new GameResult?[4];
 var finished = new int[4];
+var closed = new int[4];
 for (int i = 0; i < clients.Length; i++)
 {
     int seat = i;
+    clients[i].ConnectionClosed += () => Interlocked.Increment(ref closed[seat]);
     clients[i].GameOverReceived += result =>
     {
         results[seat] = result;
         Interlocked.Increment(ref finished[seat]);
     };
 }
-await clients[3].ConnectAsync("127.0.0.1", server.Port, "Игрок 3", "p3@example.org");
+await clients[3].ConnectAsync("127.0.0.1", server.Port, "Игрок 3", "p3@example.org", server.Fingerprint);
 
 var goods = new int[4];
 var coins = Enumerable.Repeat(50, 4).ToArray();
@@ -132,6 +168,7 @@ for (int round = 1; round <= GameResult.RoundLimit; round++)
     }
 }
 await WaitFor(() => finished.All(n => n == 1), "итоги у каждого игрока");
+await WaitFor(() => closed.All(n => n == 1), "завершение всех TLS-соединений");
 if (rotations.Any(n => n != 2) || states.Any(s => s!.Round != 8))
     throw new Exception("Неверное число раундов");
 for (int i = 0; i < clients.Length; i++)
