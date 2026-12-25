@@ -78,8 +78,25 @@
                 Spacing="8"/>
 
             <Button
+                x:Name="ExchangeButton"
                 Text="Обменять выбранные карты"
                 Clicked="OnExchangeClicked"/>
+
+            <!-- Торговец отмечает карты в руке выше. Количество берётся из текущего выбора. -->
+            <VerticalStackLayout
+                x:Name="BagLayout"
+                IsVisible="False"
+                Spacing="8">
+                <Label Text="Мой мешок" FontSize="20" FontAttributes="Bold"/>
+                <Label Text="Отметьте от 1 до 5 карт и объявите один товар. Содержимое можно скрыть от шерифа."/>
+                <Label x:Name="BagCountLabel" Text="Выбрано карт: 0 из 5"/>
+                <Picker x:Name="BagProductPicker" Title="Какой товар объявить?"/>
+                <Button
+                    x:Name="SendBagButton"
+                    Text="Отправить мешок"
+                    Clicked="OnSendBagClicked"/>
+                <Label x:Name="BagStatusLabel" FontAttributes="Bold"/>
+            </VerticalStackLayout>
 
             <Label
                 Text="Сброшенные карты:"

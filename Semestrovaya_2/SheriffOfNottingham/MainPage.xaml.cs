@@ -12,6 +12,21 @@ public partial class MainPage : ContentPage
     {
         InitializeComponent();
 
+        // Названия совпадают с названиями легальных карт в серверной колоде.
+        BagProductPicker.ItemsSource = new[] { "Яблоко", "Сыр", "Хлеб", "Курица" };
+
+        _networkService.BagResultReceived += accepted =>
+        {
+            MainThread.BeginInvokeOnMainThread(() =>
+            {
+                // При отказе оставляем выбранные карты и разрешаем исправить объявление.
+                SetBagControlsEnabled(!accepted);
+                BagStatusLabel.Text = accepted
+                    ? "Мешок принят. Ожидайте решения шерифа."
+                    : "Мешок не принят. Проверьте выбор карт и товара.";
+            });
+        };
+
         _networkService.ConnectionStatusChanged += status =>
         {
             MainThread.BeginInvokeOnMainThread(() =>
@@ -54,12 +69,28 @@ public partial class MainPage : ContentPage
             });
         };
 
+        _networkService.RoleReceived += isSheriff =>
+        {
+            MainThread.BeginInvokeOnMainThread(() =>
+            {
+                RoleLabel.Text = isSheriff ? "Вы — шериф" : "Вы — торговец";
+                BagsLayout.Children.Clear();
+
+                // Сервер присылает роль в начале каждого раунда, даже если она не изменилась.
+                BagLayout.IsVisible = !isSheriff;
+                BagProductPicker.SelectedIndex = -1;
+                BagStatusLabel.Text = "";
+                SetBagControlsEnabled(!isSheriff);
+            });
+        };
+
         _networkService.HandReceived += cards =>
         {
             MainThread.BeginInvokeOnMainThread(() =>
             {
                 HandLayout.Children.Clear();
                 _selectedCardIndexes.Clear();
+                UpdateBagCount();
 
                 for (int i = 0; i < cards.Count; i++)
                 {
@@ -81,6 +112,8 @@ public partial class MainPage : ContentPage
                         {
                             _selectedCardIndexes.Remove(index);
                         }
+
+                        UpdateBagCount();
                     };
 
                     Label label = new Label
@@ -218,6 +251,51 @@ public partial class MainPage : ContentPage
         await _networkService.ConnectAsync(ip, port, nickname, email);
     }
 
+    private void UpdateBagCount()
+    {
+        BagCountLabel.Text = $"Выбрано карт: {_selectedCardIndexes.Count} из 5";
+    }
+
+    private void SetBagControlsEnabled(bool enabled)
+    {
+        // Обмен и упаковка используют одни и те же карты. Блокируем оба действия до ответа.
+        HandLayout.IsEnabled = enabled;
+        ExchangeButton.IsEnabled = enabled;
+        BagProductPicker.IsEnabled = enabled;
+        SendBagButton.IsEnabled = enabled;
+    }
+
+    private async void OnSendBagClicked(object sender, EventArgs e)
+    {
+        if (!BagLayout.IsVisible || !SendBagButton.IsEnabled)
+            return;
+
+        if (_selectedCardIndexes.Count is < 1 or > 5)
+        {
+            BagStatusLabel.Text = "Отметьте от 1 до 5 карт в руке.";
+            return;
+        }
+
+        if (BagProductPicker.SelectedItem is not string product)
+        {
+            BagStatusLabel.Text = "Выберите товар для объявления.";
+            return;
+        }
+
+        SetBagControlsEnabled(false);
+        BagStatusLabel.Text = "Отправляем мешок…";
+        try
+        {
+            // Карты уберём из руки только после подтверждения сервера в BagResult.
+            await _networkService.SendBagAsync(_selectedCardIndexes, product);
+        }
+        catch (Exception ex)
+        {
+            SetBagControlsEnabled(true);
+            BagStatusLabel.Text = $"Не удалось отправить мешок: {ex.Message}";
+        }
+    }
+
     private async void OnExchangeClicked(object sender, EventArgs e)
     {
         if (_selectedCardIndexes.Count == 0)
@@ -229,5 +307,12 @@ public partial class MainPage : ContentPage
         await _networkService.SendMarketAsync(_selectedCardIndexes);
 
         _selectedCardIndexes.Clear();
+        // Снимаем отметки и при обмене вне очереди, когда сервер не присылает новую руку.
+        foreach (var row in HandLayout.Children.OfType<HorizontalStackLayout>())
+        {
+            foreach (var checkBox in row.Children.OfType<CheckBox>())
+                checkBox.IsChecked = false;
+        }
+        UpdateBagCount();
     }
 }

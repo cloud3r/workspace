@@ -14,9 +14,11 @@ public class NetworkService
     public event Action<List<PlayerInfo>>? PlayersReceived;
     public event Action<string>? ConnectionStatusChanged;
     public event Action? GameStarted;
+    public event Action<bool>? RoleReceived;
     public event Action<List<Card>>? HandReceived;
     public event Action<List<Card>>? DiscardReceived;
     public event Action<List<BagInfo>>? BagsReceived;
+    public event Action<bool>? BagResultReceived;
     public event Action<List<Card>>? InspectResultReceived;
 
     public async Task ConnectAsync(string ip, int port, string nickname, string email)
@@ -105,6 +107,17 @@ public class NetworkService
                 NetworkMessage<JsonElement>? message =
                     JsonSerializer.Deserialize<NetworkMessage<JsonElement>>(json);
                 
+                if (message?.Type == "Start")
+                {
+                    GameStarted?.Invoke();
+                }
+
+                if (message?.Type == "Role" &&
+                    message.Data.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                {
+                    RoleReceived?.Invoke(message.Data.GetBoolean());
+                }
+
                 if (message?.Type == "Players")
                 {
                     List<PlayerInfo>? players =
@@ -129,6 +142,19 @@ public class NetworkService
 
                     if (cards != null)
                         DiscardReceived?.Invoke(cards);
+                }
+
+                // BagResult предназначен только отправителю. Шериф получает отдельный список Bags.
+                if (message?.Type == "BagResult")
+                {
+                    if (message.Data.ValueKind == JsonValueKind.Array)
+                    {
+                        var remainingCards = message.Data.Deserialize<List<Card>>();
+                        if (remainingCards != null)
+                            HandReceived?.Invoke(remainingCards);
+                    }
+
+                    BagResultReceived?.Invoke(message.Data.ValueKind == JsonValueKind.Array);
                 }
 
                 if (message?.Type == "Bags")
@@ -168,6 +194,30 @@ public class NetworkService
         {
             Type = "Market",
             Data = marketData
+        };
+
+        string json = JsonSerializer.Serialize(message, new JsonSerializerOptions
+        {
+            PropertyNamingPolicy = JsonNamingPolicy.CamelCase
+        });
+
+        await SendAsync(json);
+    }
+
+    public async Task SendBagAsync(List<int> cardIndexes, string announcedProduct)
+    {
+        if (_writer == null)
+            throw new InvalidOperationException("Нет подключения к серверу.");
+
+        // Копируем выбор до отправки, так как при обновлении руки интерфейс очищает список.
+        var message = new NetworkMessage<BagData>
+        {
+            Type = "Bag",
+            Data = new BagData
+            {
+                CardIndexes = cardIndexes.ToList(),
+                AnnouncedProduct = announcedProduct
+            }
         };
 
         string json = JsonSerializer.Serialize(message, new JsonSerializerOptions

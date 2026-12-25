@@ -16,6 +16,7 @@ public class NetworkServer
     private readonly Dictionary<TcpClient, Player> _playerConnections = new();
     private int _currentMarketPlayerIndex = 0;
     private int _sheriffIndex = 0;
+    private bool _bagsSentToSheriff;
 
     public NetworkServer(int port)
     {
@@ -149,6 +150,7 @@ public class NetworkServer
 
                             await SendStartAsync();
                             StartMarket();
+                            await SendRolesAsync();
                         }
                     }
                     else if (type == "Market")
@@ -312,6 +314,36 @@ public class NetworkServer
         }
     }
 
+    private async Task SendRolesAsync()
+    {
+        List<(TcpClient Client, bool IsSheriff)> roles;
+        lock (_playersLock)
+        {
+            roles = _playerConnections
+                .Select(pair => (pair.Key, pair.Value.IsSheriff))
+                .ToList();
+        }
+
+        foreach (var (client, isSheriff) in roles)
+        {
+            var message = new NetworkMessage<bool>
+            {
+                Type = "Role",
+                Data = isSheriff
+            };
+
+            byte[] bytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(message) + "\n");
+            try
+            {
+                await client.GetStream().WriteAsync(bytes);
+            }
+            catch (Exception ex) when (ex is IOException or SocketException or InvalidOperationException)
+            {
+                Console.WriteLine($"Не удалось отправить роль игроку: {ex.Message}");
+            }
+        }
+    }
+
     private async Task SendHandAsync(TcpClient client, Player player)
     {
         NetworkMessage<List<Card>> message = new NetworkMessage<List<Card>>
@@ -335,6 +367,20 @@ public class NetworkServer
         {
             if (!_playerConnections.TryGetValue(client, out player))
                 return;
+        }
+
+        // После упаковки торговец уже не может обменивать оставшиеся карты в этом раунде.
+        if (player.HasSubmittedBag || player.IsSheriff)
+            return;
+
+        // Торговец может сразу упаковать карты, пропустив обмен. Не задерживаем очередь на нём.
+        lock (_playersLock)
+        {
+            if (_players.Count != 4)
+                return;
+
+            while (_players[_currentMarketPlayerIndex].HasSubmittedBag)
+                NextPlayerMarket();
         }
 
         if (player.HasMarketed || _players[_currentMarketPlayerIndex] != player)
@@ -394,6 +440,19 @@ public class NetworkServer
             $"{player.Nickname} сбросил {discardedCards.Count} карт.");
     }
 
+    // Только торговец получает свою оставшуюся руку. При отказе возвращаем null и сохраняем выбор.
+    private async Task SendBagResultAsync(TcpClient client, Player? player = null)
+    {
+        var message = new NetworkMessage<List<Card?>>
+        {
+            Type = "BagResult",
+            Data = player?.Hand
+        };
+
+        byte[] bytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(message) + "\n");
+        await client.GetStream().WriteAsync(bytes);
+    }
+
     private async Task HandleBagAsync(TcpClient client, BagData data)
     {
         Player? player;
@@ -404,21 +463,33 @@ public class NetworkServer
                 return;
         }
 
+        // Объявлять разрешено только легальный товар. Содержимое мешка может отличаться.
+        if (data.AnnouncedProduct is not ("Яблоко" or "Сыр" or "Хлеб" or "Курица")
+            || data.CardIndexes == null)
+        {
+            await SendBagResultAsync(client);
+            return;
+        }
+
         if (player.IsSheriff == true || player.HasSubmittedBag == true)
         {
+            await SendBagResultAsync(client);
             return;
         }
 
         if (data.CardIndexes.Count < 1 || data.CardIndexes.Count > 5)
         {
+            await SendBagResultAsync(client);
             return;
         }
 
         if (data.CardIndexes.Count != data.AnnouncedCount)
         {
+            await SendBagResultAsync(client);
             return;
         }
         
+        // Удаляем карты с конца руки, чтобы позиции остальных выбранных карт не смещались.
         List<int> indexes = data.CardIndexes
             .OrderByDescending(index => index)
             .ToList();
@@ -426,11 +497,15 @@ public class NetworkServer
         foreach (int index in indexes)
         {
             if (index < 0 || index >= player.Hand.Count)
+            {
+                await SendBagResultAsync(client);
                 return;
+            }
         }
 
         if (indexes.Count() != indexes.Distinct().Count())
         {
+            await SendBagResultAsync(client);
             return;
         }
         
@@ -446,9 +521,20 @@ public class NetworkServer
         player.Bag.AnnouncedCount = data.AnnouncedCount;
         player.Bag.AnnouncedProduct = data.AnnouncedProduct;
         player.HasSubmittedBag = true;
+        await SendBagResultAsync(client, player);
 
         if (AllPlayersSubmittedBag() == true)
         {
+            // При одновременной отправке несколько обработчиков могут увидеть три готовых мешка.
+            // Только один из них должен отправить шерифу список объявлений.
+            lock (_playersLock)
+            {
+                if (_bagsSentToSheriff)
+                    return;
+
+                _bagsSentToSheriff = true;
+            }
+
             Console.WriteLine("Все игроки подготовили свои мешки");
             
             List<BagInfo> listReadyBags = new List<BagInfo>();
@@ -663,6 +749,8 @@ public class NetworkServer
     
     private void StartMarket()
     {
+        _bagsSentToSheriff = false;
+
         for (int i = 0; i < _players.Count; i++)
         {
             _players[i].IsSheriff = false;
@@ -706,6 +794,7 @@ public class NetworkServer
         }
         
         StartMarket();
+        await SendRolesAsync();
         await SendHandsAsync(); 
     }
 
