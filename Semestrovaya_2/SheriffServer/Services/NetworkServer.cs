@@ -3,6 +3,7 @@ using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
 using SheriffServer.Models;
+using Sheriff.Protocol;
 
 namespace SheriffServer.Services;
 
@@ -17,6 +18,12 @@ public class NetworkServer
     private int _currentMarketPlayerIndex = 0;
     private int _sheriffIndex = 0;
     private bool _bagsSentToSheriff;
+    private readonly RoomLock _room = new();
+    private int _round;
+
+    // Для локальных проверок сервер может слушать только loopback на свободном порту.
+    public NetworkServer(IPAddress address, int port) => _listener = new TcpListener(address, port);
+    public int Port => ((IPEndPoint)_listener.LocalEndpoint).Port;
 
     public NetworkServer(int port)
     {
@@ -70,6 +77,18 @@ public class NetworkServer
                     string? type = document.RootElement
                         .GetProperty("type")
                         .GetString();
+
+                    // Ждём данные вне очереди, чтобы медленный игрок не останавливал остальных.
+                    using var turn = await _room.EnterAsync();
+                    if (type == "Join" && connectedPlayer != null)
+                        continue;
+
+                    if (type != "Join" && !CanAct(connectedPlayer, type))
+                    {
+                        if (type == "Bag")
+                            await SendBagResultAsync(client);
+                        continue;
+                    }
 
                     if (type == "Join")
                     {
@@ -215,6 +234,9 @@ public class NetworkServer
                             await HandleSkipInspectAsync(client, skipInspectMessage.Data);
                         }
                     }
+
+                    // Рассылаем уже согласованное состояние после всех изменений текущего хода.
+                    await SendStateAsync();
                 }
             }
             catch (Exception ex)
@@ -223,6 +245,10 @@ public class NetworkServer
             }
             finally
             {
+                using var departure = await _room.EnterAsync();
+                if (connectedPlayer != null && _round > 0)
+                    ResetTable();
+
                 lock (_playersLock)
                 {
                     _clients.Remove(client);
@@ -237,7 +263,81 @@ public class NetworkServer
                 Console.WriteLine("Игрок отключился.");
 
                 await SendPlayersAsync();
+                await SendStateAsync();
             }
+        }
+    }
+
+    // Фазу определяем по выполненным действиям. Отдельный счётчик ходов здесь не нужен.
+    private GamePhase Phase
+    {
+        get
+        {
+            if (_round == 0) return GamePhase.Waiting;
+            if (!AllPlayersMarketed()) return GamePhase.Market;
+            return AllPlayersSubmittedBag() ? GamePhase.Inspection : GamePhase.Packing;
+        }
+    }
+
+    private bool CanAct(Player? player, string? type)
+    {
+        if (player == null) return false;
+
+        // Проверяем права на сервере, даже если клиент прислал команду в обход кнопок.
+        return Phase switch
+        {
+            GamePhase.Market => type == "Market" && _players[_currentMarketPlayerIndex] == player,
+            GamePhase.Packing => type == "Bag" && !player.IsSheriff && !player.HasSubmittedBag,
+            GamePhase.Inspection => player.IsSheriff && type is "Inspect" or "SkipInspect",
+            _ => false
+        };
+    }
+
+    private async Task SendStateAsync()
+    {
+        var phase = Phase;
+        int? active = phase switch
+        {
+            GamePhase.Market => _currentMarketPlayerIndex,
+            GamePhase.Inspection => _sheriffIndex,
+            _ => null // При сборе мешков все торговцы действуют одновременно.
+        };
+        var players = _players.Select(p => new PlayerState(p.Nickname, p.Coins,
+            p.IsSheriff, p.HasSubmittedBag, p.HasBeenInspected)).ToArray();
+
+        foreach (var (client, player) in _playerConnections)
+        {
+            var message = new NetworkMessage<GameState>
+            {
+                Type = "GameState",
+                Data = new GameState(_round, phase, _players.IndexOf(player), active, players)
+            };
+            byte[] bytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(message) + "\n");
+            try
+            {
+                await client.GetStream().WriteAsync(bytes);
+            }
+            catch (Exception ex) when (ex is IOException or SocketException or InvalidOperationException)
+            {
+                // Ошибка одного соединения не должна прерывать рассылку другим игрокам.
+                client.Close();
+            }
+        }
+    }
+
+    private void ResetTable()
+    {
+        // После выхода участника места сдвигаются. Новая четвёрка начинает с чистого стола.
+        _round = 0;
+        _sheriffIndex = 0;
+        _deck.Reset();
+        foreach (var player in _players)
+        {
+            player.Hand.Clear();
+            player.Stall.Clear();
+            player.Bag = new Bag();
+            player.Coins = 50;
+            player.IsSheriff = player.HasMarketed = player.HasSubmittedBag = player.HasBeenInspected = false;
         }
     }
 
@@ -749,6 +849,7 @@ public class NetworkServer
     
     private void StartMarket()
     {
+        _round++;
         _bagsSentToSheriff = false;
 
         for (int i = 0; i < _players.Count; i++)

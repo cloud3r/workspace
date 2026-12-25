@@ -2,6 +2,7 @@
 using System.Text;
 using System.Text.Json;
 using SheriffOfNottingham.Models;
+using Sheriff.Protocol;
 
 
 namespace SheriffOfNottingham.Services;
@@ -14,6 +15,8 @@ public class NetworkService
     public event Action<List<PlayerInfo>>? PlayersReceived;
     public event Action<string>? ConnectionStatusChanged;
     public event Action? GameStarted;
+    public event Action<GameState>? StateReceived;
+    public event Action? ConnectionClosed;
     public event Action<bool>? RoleReceived;
     public event Action<List<Card>>? HandReceived;
     public event Action<List<Card>>? DiscardReceived;
@@ -107,6 +110,10 @@ public class NetworkService
                 NetworkMessage<JsonElement>? message =
                     JsonSerializer.Deserialize<NetworkMessage<JsonElement>>(json);
                 
+                // Личные карты приходят отдельно. Здесь получаем общую картину хода и балансы.
+                if (message?.Type == "GameState" && message.Data.Deserialize<GameState>() is { } state)
+                    StateReceived?.Invoke(state);
+
                 if (message?.Type == "Start")
                 {
                     GameStarted?.Invoke();
@@ -180,6 +187,10 @@ public class NetworkService
         catch (Exception ex)
         {
             Console.WriteLine($"Ошибка получения сообщений: {ex.Message}");
+        }
+        finally
+        {
+            ConnectionClosed?.Invoke();
         }
     }
     

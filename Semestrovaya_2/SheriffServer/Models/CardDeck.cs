@@ -11,6 +11,15 @@ public class CardDeck
         Shuffle();
     }
 
+    // При прерывании партии возвращаем в колоду и карты, которые уже лежали в лавках.
+    public void Reset()
+    {
+        _cards.Clear();
+        _discardPile.Clear();
+        CreateCards();
+        Shuffle();
+    }
+
     private void CreateCards()
     {
         for (int i = 0; i < 48; i++)

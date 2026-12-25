@@ -11,6 +11,7 @@ public partial class MainPage : ContentPage
     public MainPage()
     {
         InitializeComponent();
+        InitializeGameState();
 
         // Названия совпадают с названиями легальных карт в серверной колоде.
         BagProductPicker.ItemsSource = new[] { "Яблоко", "Сыр", "Хлеб", "Курица" };
@@ -19,6 +20,7 @@ public partial class MainPage : ContentPage
         {
             MainThread.BeginInvokeOnMainThread(() =>
             {
+                _bagPending = false;
                 // При отказе оставляем выбранные карты и разрешаем исправить объявление.
                 SetBagControlsEnabled(!accepted);
                 BagStatusLabel.Text = accepted
@@ -74,6 +76,8 @@ public partial class MainPage : ContentPage
             MainThread.BeginInvokeOnMainThread(() =>
             {
                 RoleLabel.Text = isSheriff ? "Вы — шериф" : "Вы — торговец";
+                _bagRows.Clear();
+                _bagPending = false;
                 BagsLayout.Children.Clear();
 
                 // Сервер присылает роль в начале каждого раунда, даже если она не изменилась.
@@ -81,6 +85,8 @@ public partial class MainPage : ContentPage
                 BagProductPicker.SelectedIndex = -1;
                 BagStatusLabel.Text = "";
                 SetBagControlsEnabled(!isSheriff);
+                // Роль приходит раньше состояния нового раунда. Пока не разрешаем ход.
+                SetBagControlsEnabled(false);
             });
         };
 
@@ -176,6 +182,8 @@ public partial class MainPage : ContentPage
                     };
 
                     HorizontalStackLayout buttonsLayout = new HorizontalStackLayout();
+                    buttonsLayout.IsEnabled = false;
+                    _bagRows[bag.PlayerIndex] = buttonsLayout;
 
                     buttonsLayout.Children.Add(button);
                     buttonsLayout.Children.Add(inspectButton);
@@ -283,6 +291,7 @@ public partial class MainPage : ContentPage
         }
 
         SetBagControlsEnabled(false);
+        _bagPending = true;
         BagStatusLabel.Text = "Отправляем мешок…";
         try
         {
@@ -291,6 +300,7 @@ public partial class MainPage : ContentPage
         }
         catch (Exception ex)
         {
+            _bagPending = false;
             SetBagControlsEnabled(true);
             BagStatusLabel.Text = $"Не удалось отправить мешок: {ex.Message}";
         }
@@ -298,6 +308,8 @@ public partial class MainPage : ContentPage
 
     private async void OnExchangeClicked(object sender, EventArgs e)
     {
+        if (!ExchangeButton.IsEnabled) return;
+
         if (_selectedCardIndexes.Count == 0)
         {
             await DisplayAlertAsync("Обмен", "Выберите хотя бы одну карту.", "ОК");

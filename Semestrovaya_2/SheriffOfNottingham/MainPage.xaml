@@ -50,6 +50,11 @@
                 Text="Не подключено"
                 HorizontalOptions="Center"/>
 
+            <!-- Номер раунда, фаза и доступные действия приходят с сервера. -->
+            <Label x:Name="PhaseLabel" FontSize="20" FontAttributes="Bold"
+                   HorizontalTextAlignment="Center"/>
+            <Label x:Name="TurnLabel" FontSize="16" HorizontalTextAlignment="Center"/>
+
             <!-- Роль игрока -->
             <Label
                 x:Name="RoleLabel"
@@ -81,6 +86,9 @@
                 x:Name="ExchangeButton"
                 Text="Обменять выбранные карты"
                 Clicked="OnExchangeClicked"/>
+
+            <Button x:Name="SkipMarketButton" Text="Пропустить обмен"
+                    IsVisible="False" Clicked="OnSkipMarketClicked"/>
 
             <!-- Торговец отмечает карты в руке выше. Количество берётся из текущего выбора. -->
             <VerticalStackLayout

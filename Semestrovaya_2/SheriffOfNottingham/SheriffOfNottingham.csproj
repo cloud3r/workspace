@@ -69,4 +69,8 @@
         <PackageReference Include="Microsoft.Maui.Controls" Version="$(MauiVersion)"/>
         <PackageReference Include="Microsoft.Extensions.Logging.Debug" Version="10.0.0"/>
     </ItemGroup>
+    <ItemGroup>
+        <Compile Include="..\Shared\GameState.cs" Link="Models\GameState.cs" />
+    </ItemGroup>
+
 </Project>

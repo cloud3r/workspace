@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\SheriffServer\SheriffServer.csproj" />
+    <Compile Include="..\SheriffOfNottingham\Services\NetworkService.cs" Link="Client\NetworkService.cs" />
+    <Compile Include="..\SheriffOfNottingham\Models\*.cs" Link="Client\%(Filename)%(Extension)" />
+  </ItemGroup>
+</Project>

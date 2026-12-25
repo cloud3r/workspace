@@ -7,4 +7,8 @@
         <Nullable>enable</Nullable>
     </PropertyGroup>
 
+    <ItemGroup>
+        <Compile Include="..\Shared\GameState.cs" Link="Models\GameState.cs" />
+    </ItemGroup>
+
 </Project>
