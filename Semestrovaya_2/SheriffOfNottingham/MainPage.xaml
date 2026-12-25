@@ -1,143 +1,166 @@
-﻿<ContentPage
-    xmlns="http://schemas.microsoft.com/dotnet/2021/maui"
-    xmlns:x="http://schemas.microsoft.com/winfx/2009/xaml"
-    x:Class="SheriffOfNottingham.MainPage"
-    Title="Sheriff of Nottingham">
+<ContentPage xmlns="http://schemas.microsoft.com/dotnet/2021/maui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2009/xaml"
+             x:Class="SheriffOfNottingham.MainPage"
+             NavigationPage.HasNavigationBar="False" Title="Шериф Ноттингема">
+    <ContentPage.Background>
+        <LinearGradientBrush EndPoint="0.85,1">
+            <GradientStop Color="#193F41" Offset="0"/>
+            <GradientStop Color="#091E29" Offset="1"/>
+        </LinearGradientBrush>
+    </ContentPage.Background>
+    <ContentPage.Resources>
+        <Style TargetType="Label">
+            <Setter Property="TextColor" Value="#162F34"/>
+            <Setter Property="FontFamily" Value="OpenSansRegular"/>
+            <Setter Property="FontSize" Value="14"/>
+        </Style>
+        <Style x:Key="TitleStyle" TargetType="Label">
+            <Setter Property="FontFamily" Value="{OnPlatform WinUI=Georgia, Default=serif}"/>
+            <Setter Property="FontSize" Value="28"/>
+            <Setter Property="FontAttributes" Value="Bold"/>
+            <Setter Property="TextColor" Value="#16373A"/>
+        </Style>
+        <Style x:Key="Caption" TargetType="Label">
+            <Setter Property="TextColor" Value="#54625F"/>
+            <Setter Property="FontFamily" Value="OpenSansSemibold"/>
+            <Setter Property="FontSize" Value="13"/>
+        </Style>
+        <Style TargetType="Entry">
+            <Setter Property="TextColor" Value="#112F35"/>
+            <Setter Property="PlaceholderColor" Value="#68726C"/>
+            <Setter Property="BackgroundColor" Value="#FFFDF5"/>
+            <Setter Property="FontSize" Value="16"/>
+            <Setter Property="MinimumHeightRequest" Value="46"/>
+        </Style>
+        <Style TargetType="Button" x:Key="Action">
+            <Setter Property="BackgroundColor" Value="#126259"/>
+            <Setter Property="TextColor" Value="#FFFCED"/>
+            <Setter Property="FontFamily" Value="OpenSansSemibold"/>
+            <Setter Property="FontSize" Value="15"/>
+            <Setter Property="Padding" Value="12,10"/>
+            <Setter Property="CornerRadius" Value="9"/>
+            <Setter Property="MinimumHeightRequest" Value="46"/>
+        </Style>
+        <Style TargetType="Button" x:Key="Quiet" BasedOn="{StaticResource Action}">
+            <Setter Property="BackgroundColor" Value="#E7DEC7"/>
+            <Setter Property="TextColor" Value="#284540"/>
+        </Style>
+        <Style TargetType="Border" x:Key="Paper">
+            <Setter Property="BackgroundColor" Value="#FBF5E6"/>
+            <Setter Property="Stroke" Value="#D2B57C"/>
+            <Setter Property="StrokeThickness" Value="1"/>
+            <Setter Property="StrokeShape" Value="RoundRectangle 18"/>
+            <Setter Property="Padding" Value="20"/>
+        </Style>
+    </ContentPage.Resources>
 
-    <ScrollView>
-        <VerticalStackLayout
-            x:Name="TableLayout"
-            Padding="30"
-            Spacing="15">
+    <ScrollView x:Name="PageScroll" VerticalScrollBarVisibility="Default">
+        <Grid x:Name="Stage" Padding="24" MaximumWidthRequest="1220" VerticalOptions="Center">
+            <!-- Обложка и форма образуют один разворот. На телефоне обложка переходит наверх. -->
+            <Border x:Name="Lobby" MaximumWidthRequest="1020" Style="{StaticResource Paper}" Padding="0">
+                <Grid x:Name="Book" RowDefinitions="Auto,Auto" ColumnDefinitions="1.1*,*">
+                    <Grid x:Name="Hero" BackgroundColor="#0B2832" MinimumHeightRequest="580">
+                        <AbsoluteLayout InputTransparent="True">
+                            <Image Source="castle.png" Aspect="Fill" AbsoluteLayout.LayoutFlags="All"
+                                   AbsoluteLayout.LayoutBounds="0,0,1,1"/>
+                        </AbsoluteLayout>
+                        <VerticalStackLayout x:Name="Masthead" VerticalOptions="Start" Spacing="4" Margin="12,24,12,0">
+                            <Image x:Name="Crest" Source="crest.png" HeightRequest="58" WidthRequest="58"/>
+                            <Label x:Name="Brand" Text="Шериф Ноттингема" Style="{StaticResource TitleStyle}"
+                                   HorizontalTextAlignment="Center" FontSize="38" TextColor="#FFF1CB"/>
+                            <Label Text="4 ИГРОКА   ◆   8 РАУНДОВ" FontSize="12" CharacterSpacing="2"
+                                   FontFamily="OpenSansSemibold" HorizontalTextAlignment="Center" TextColor="#F2CA80"/>
+                        </VerticalStackLayout>
+                    </Grid>
+                    <Grid Grid.Column="1" x:Name="LobbyPanel" Padding="38,32" VerticalOptions="Center">
+                        <VerticalStackLayout x:Name="ConnectionLayout" Spacing="14">
+                            <Label Text="За игровой стол" Style="{StaticResource TitleStyle}"/>
+                            <Label Text="Представьтесь и укажите адрес сервера партии." TextColor="#53645D"/>
+                            <VerticalStackLayout Spacing="4">
+                                <Label Text="Имя игрока" Style="{StaticResource Caption}"/>
+                                <Entry x:Name="NicknameEntry" Placeholder="Ваш никнейм" MaxLength="32" ReturnType="Next"/>
+                            </VerticalStackLayout>
+                            <VerticalStackLayout Spacing="4">
+                                <Label Text="Электронная почта" Style="{StaticResource Caption}"/>
+                                <Entry x:Name="EmailEntry" Placeholder="player@example.com" Keyboard="Email" ReturnType="Next"/>
+                            </VerticalStackLayout>
+                            <Grid ColumnDefinitions="*,100" ColumnSpacing="12" RowDefinitions="Auto,Auto" RowSpacing="4">
+                                <Label Text="Адрес сервера" Style="{StaticResource Caption}"/>
+                                <Label Grid.Column="1" Text="Порт" Style="{StaticResource Caption}"/>
+                                <Entry Grid.Row="1" x:Name="ServerIpEntry" Text="127.0.0.1" ReturnType="Next"/>
+                                <Entry Grid.Row="1" Grid.Column="1" x:Name="ServerPortEntry" Text="8888" Keyboard="Numeric"/>
+                            </Grid>
+                            <Button x:Name="ConnectButton" Style="{StaticResource Action}" Text="Подключиться" HeightRequest="52"
+                                    Margin="0,8,0,0" Clicked="OnConnectClicked"/>
+                            <Label x:Name="StatusLabel" IsVisible="False" HorizontalTextAlignment="Center" TextColor="#903826"/>
+                        </VerticalStackLayout>
+                        <VerticalStackLayout x:Name="WaitingLayout" Spacing="18" IsVisible="False">
+                            <Label Text="Сбор игроков" Style="{StaticResource TitleStyle}"/>
+                            <Label x:Name="WaitingLabel"/>
+                            <VerticalStackLayout x:Name="Seats" Spacing="8"/>
+                            <Label Text="Когда за столом займут все четыре места, начнётся раздача." Style="{StaticResource Caption}"/>
+                            <Button Text="Покинуть стол" Style="{StaticResource Quiet}" Clicked="OnLeaveClicked"/>
+                        </VerticalStackLayout>
+                    </Grid>
+                </Grid>
+            </Border>
 
-            <Label
-                Text="Шериф Ноттингема"
-                FontSize="28"
-                HorizontalOptions="Center"/>
-
-            <!-- Подключение -->
-            <VerticalStackLayout
-                x:Name="ConnectionLayout"
-                Spacing="10">
-
-                <Entry
-                    x:Name="NicknameEntry"
-                    Placeholder="Введите никнейм"/>
-
-                <Entry
-                    x:Name="EmailEntry"
-                    Placeholder="Введите электронную почту"
-                    Keyboard="Email"/>
-
-                <Entry
-                    x:Name="ServerIpEntry"
-                    Placeholder="IP сервера"
-                    Text="127.0.0.1"/>
-
-                <Entry
-                    x:Name="ServerPortEntry"
-                    Placeholder="Порт сервера"
-                    Text="8888"
-                    Keyboard="Numeric"/>
-
-                <Button
-                    Text="Подключиться"
-                    Clicked="OnConnectClicked"/>
-
+            <!-- В игре на первом месте текущий ход, затем доступные действия и список участников. -->
+            <VerticalStackLayout x:Name="TableLayout" IsVisible="False" Spacing="16">
+                <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12">
+                    <Image Source="crest.png" WidthRequest="42" HeightRequest="46"/>
+                    <VerticalStackLayout Grid.Column="1" VerticalOptions="Center">
+                        <Label x:Name="RoleLabel" TextColor="#F2CA80" FontFamily="OpenSansSemibold"/>
+                        <Label x:Name="PhaseLabel" FontSize="22" FontAttributes="Bold" TextColor="#FFF6DF"/>
+                    </VerticalStackLayout>
+                    <HorizontalStackLayout Grid.Column="2" VerticalOptions="Center" Spacing="6">
+                        <Image Source="coin.png" WidthRequest="28" HeightRequest="28"/>
+                        <Label x:Name="Balance" TextColor="#FFE1A0" FontSize="22" FontAttributes="Bold" VerticalOptions="Center"/>
+                    </HorizontalStackLayout>
+                </Grid>
+                <Grid x:Name="Board" RowDefinitions="Auto,Auto" ColumnDefinitions="*,285" ColumnSpacing="16" RowSpacing="12">
+                    <Border x:Name="PlayPanel" Style="{StaticResource Paper}">
+                        <VerticalStackLayout Spacing="14">
+                            <Label x:Name="TurnLabel" FontFamily="OpenSansSemibold" FontSize="17"/>
+                            <VerticalStackLayout x:Name="InspectionPanel" IsVisible="False" Spacing="10">
+                                <VerticalStackLayout x:Name="BagsLayout" Spacing="8"/>
+                            </VerticalStackLayout>
+                            <VerticalStackLayout x:Name="InspectionResult" IsVisible="False" Spacing="6">
+                                <Label Text="Последний вскрытый мешок" Style="{StaticResource Caption}"/>
+                                <VerticalStackLayout x:Name="InspectLayout" Spacing="4"/>
+                            </VerticalStackLayout>
+                            <Grid ColumnDefinitions="*,Auto">
+                                <Label Text="Мои карты" Style="{StaticResource TitleStyle}" FontSize="21"/>
+                                <Label Grid.Column="1" x:Name="BagCountLabel" Style="{StaticResource Caption}" VerticalOptions="Center"/>
+                            </Grid>
+                            <Grid x:Name="HandLayout" RowSpacing="10" ColumnSpacing="10"/>
+                            <Grid x:Name="MarketActions" ColumnDefinitions="*,*" ColumnSpacing="10">
+                                <Button x:Name="ExchangeButton" Style="{StaticResource Action}" Text="Обменять" Clicked="OnExchangeClicked"/>
+                                <Button x:Name="SkipMarketButton" Grid.Column="1" Style="{StaticResource Quiet}" Text="Пропустить" Clicked="OnSkipMarketClicked"/>
+                            </Grid>
+                            <VerticalStackLayout x:Name="BagLayout" IsVisible="False" Spacing="10">
+                                <Label Text="Объявите один легальный товар. В мешке могут быть и другие карты."/>
+                                <Picker x:Name="BagProductPicker" Title="Какой товар объявить?" TextColor="#153439"
+                                        TitleColor="#52635F" BackgroundColor="#FFFDF5" MinimumHeightRequest="46"/>
+                                <Button x:Name="SendBagButton" Text="Отправить мешок" Style="{StaticResource Action}" Clicked="OnSendBagClicked"/>
+                                <Label x:Name="BagStatusLabel" TextColor="#963B22" IsVisible="False"/>
+                            </VerticalStackLayout>
+                        </VerticalStackLayout>
+                    </Border>
+                    <Border Grid.Column="1" x:Name="Roster" Padding="16" BackgroundColor="#153A3D" Stroke="#48706A"
+                            StrokeShape="RoundRectangle 16" VerticalOptions="Start">
+                        <VerticalStackLayout Spacing="12">
+                            <Label Text="За столом" FontSize="19" FontAttributes="Bold" TextColor="#FFF2D3"/>
+                            <VerticalStackLayout x:Name="PlayersLayout" Spacing="8"/>
+                            <Button x:Name="DiscardButton" Style="{StaticResource Quiet}" IsVisible="False" Clicked="OnToggleDiscard"/>
+                            <VerticalStackLayout x:Name="DiscardLayout" Spacing="5" IsVisible="False"/>
+                        </VerticalStackLayout>
+                    </Border>
+                </Grid>
             </VerticalStackLayout>
-
-            <Label
-                x:Name="StatusLabel"
-                Text="Не подключено"
-                HorizontalOptions="Center"/>
-
-            <!-- Номер раунда, фаза и доступные действия приходят с сервера. -->
-            <Label x:Name="PhaseLabel" FontSize="20" FontAttributes="Bold"
-                   HorizontalTextAlignment="Center"/>
-            <Label x:Name="TurnLabel" FontSize="16" HorizontalTextAlignment="Center"/>
-
-            <!-- Роль игрока -->
-            <Label
-                x:Name="RoleLabel"
-                Text="Ожидание начала игры..."
-                FontSize="22"
-                FontAttributes="Bold"
-                HorizontalOptions="Center"
-                TextColor="DarkBlue"/>
-
-            <Label
-                Text="Игроки в комнате:"
-                FontSize="20"
-                HorizontalOptions="Center"/>
-
-            <VerticalStackLayout
-                x:Name="PlayersLayout"
-                Spacing="8"/>
-
-            <Label
-                Text="Мои карты:"
-                FontSize="20"
-                HorizontalOptions="Center"/>
-
-            <VerticalStackLayout
-                x:Name="HandLayout"
-                Spacing="8"/>
-
-            <Button
-                x:Name="ExchangeButton"
-                Text="Обменять выбранные карты"
-                Clicked="OnExchangeClicked"/>
-
-            <Button x:Name="SkipMarketButton" Text="Пропустить обмен"
-                    IsVisible="False" Clicked="OnSkipMarketClicked"/>
-
-            <!-- Торговец отмечает карты в руке выше. Количество берётся из текущего выбора. -->
-            <VerticalStackLayout
-                x:Name="BagLayout"
-                IsVisible="False"
-                Spacing="8">
-                <Label Text="Мой мешок" FontSize="20" FontAttributes="Bold"/>
-                <Label Text="Отметьте от 1 до 5 карт и объявите один товар. Содержимое можно скрыть от шерифа."/>
-                <Label x:Name="BagCountLabel" Text="Выбрано карт: 0 из 5"/>
-                <Picker x:Name="BagProductPicker" Title="Какой товар объявить?"/>
-                <Button
-                    x:Name="SendBagButton"
-                    Text="Отправить мешок"
-                    Clicked="OnSendBagClicked"/>
-                <Label x:Name="BagStatusLabel" FontAttributes="Bold"/>
-            </VerticalStackLayout>
-
-            <Label
-                Text="Сброшенные карты:"
-                FontSize="20"
-                FontAttributes="Bold"
-                HorizontalOptions="Center"/>
-
-            <VerticalStackLayout
-                x:Name="DiscardLayout"
-                Spacing="5"/>
-
-            <Label
-                Text="Мешки игроков:"
-                FontSize="20"
-                FontAttributes="Bold"
-                HorizontalOptions="Center"/>
-
-            <VerticalStackLayout
-                x:Name="BagsLayout"
-                Spacing="8"/>
-
-            <Label
-                Text="Результат проверки:"
-                FontSize="20"
-                FontAttributes="Bold"
-                HorizontalOptions="Center"/>
-
-            <VerticalStackLayout
-                x:Name="InspectLayout"
-                Spacing="5"/>
-
-        </VerticalStackLayout>
+            <Border x:Name="FinalPanel" Style="{StaticResource Paper}" MaximumWidthRequest="720" IsVisible="False">
+                <VerticalStackLayout x:Name="Results" Spacing="14"/>
+            </Border>
+        </Grid>
     </ScrollView>
-
 </ContentPage>

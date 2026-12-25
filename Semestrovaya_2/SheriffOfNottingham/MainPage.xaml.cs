@@ -1,330 +1,206 @@
-﻿using SheriffOfNottingham.Models;
+using SheriffOfNottingham.Models;
 using SheriffOfNottingham.Services;
 
 namespace SheriffOfNottingham;
 
 public partial class MainPage : ContentPage
 {
-    private NetworkService _networkService = new();
-    private List<int> _selectedCardIndexes = new();
+    private readonly NetworkService _networkService = new();
+    private readonly List<int> _selectedCardIndexes = new();
+    private readonly List<Card> _discards = new();
 
     public MainPage()
     {
         InitializeComponent();
         InitializeGameState();
-
-        // Названия совпадают с названиями легальных карт в серверной колоде.
+        SizeChanged += (_, _) => ArrangeTable();
         BagProductPicker.ItemsSource = new[] { "Яблоко", "Сыр", "Хлеб", "Курица" };
 
-        _networkService.BagResultReceived += accepted =>
+        // Только события сервера меняют состав руки, роли и состояние отправленного мешка.
+        _networkService.ConnectionStatusChanged += status => OnUi(() =>
         {
-            MainThread.BeginInvokeOnMainThread(() =>
-            {
-                _bagPending = false;
-                // При отказе оставляем выбранные карты и разрешаем исправить объявление.
-                SetBagControlsEnabled(!accepted);
-                BagStatusLabel.Text = accepted
-                    ? "Мешок принят. Ожидайте решения шерифа."
-                    : "Мешок не принят. Проверьте выбор карт и товара.";
-            });
-        };
-
-        _networkService.ConnectionStatusChanged += status =>
+            StatusLabel.Text = status;
+            StatusLabel.IsVisible = true;
+            ConnectButton.IsEnabled = status.StartsWith("Ошибка");
+        });
+        _networkService.GameStarted += () => OnUi(() =>
         {
-            MainThread.BeginInvokeOnMainThread(() =>
-            {
-                StatusLabel.Text = status;
-            });
-        };
-
-        _networkService.PlayersReceived += players =>
+            // Верх стола остаётся на месте при смене высоты панели действий.
+            Stage.VerticalOptions = LayoutOptions.Start;
+            Lobby.IsVisible = false;
+            TableLayout.IsVisible = true;
+            _ = PageScroll.ScrollToAsync(0, 0, false);
+        });
+        _networkService.RoleReceived += isSheriff => OnUi(() =>
         {
-            MainThread.BeginInvokeOnMainThread(() =>
-            {
-                StatusLabel.Text = $"Получено игроков: {players.Count}";
-                PlayersLayout.Children.Clear();
-
-                foreach (var player in players)
-                {
-                    PlayersLayout.Children.Add(new Label
-                    {
-                        Text = player.Nickname,
-                        FontSize = 18,
-                        HorizontalOptions = LayoutOptions.Center
-                    });
-                }
-            });
-        };
-
-        _networkService.GameStarted += () =>
+            RoleLabel.Text = isSheriff ? "ШЕРИФ" : "ТОРГОВЕЦ";
+            _bagRows.Clear();
+            _bagPending = false;
+            BagsLayout.Children.Clear();
+            BagProductPicker.SelectedIndex = -1;
+            BagStatusLabel.IsVisible = false;
+            SetBagControlsEnabled(false);
+        });
+        _networkService.HandReceived += cards => OnUi(() => ShowHand(cards));
+        _networkService.DiscardReceived += cards => OnUi(() =>
         {
-            MainThread.BeginInvokeOnMainThread(async () =>
-            {
-                ConnectionLayout.IsVisible = false;
-
-                RoleLabel.Text = "Игра началась! Ожидание назначения роли...";
-
-                await DisplayAlert(
-                    "Игра началась!",
-                    "Все четыре игрока подключились.",
-                    "OK");
-            });
-        };
-
-        _networkService.RoleReceived += isSheriff =>
+            _discards.InsertRange(0, cards);
+            DiscardButton.Text = $"Сброс • {_discards.Count}";
+            DiscardButton.IsVisible = true;
+            if (DiscardLayout.IsVisible) ShowDiscard();
+        });
+        _networkService.BagResultReceived += accepted => OnUi(() =>
         {
-            MainThread.BeginInvokeOnMainThread(() =>
-            {
-                RoleLabel.Text = isSheriff ? "Вы — шериф" : "Вы — торговец";
-                _bagRows.Clear();
-                _bagPending = false;
-                BagsLayout.Children.Clear();
-
-                // Сервер присылает роль в начале каждого раунда, даже если она не изменилась.
-                BagLayout.IsVisible = !isSheriff;
-                BagProductPicker.SelectedIndex = -1;
-                BagStatusLabel.Text = "";
-                SetBagControlsEnabled(!isSheriff);
-                // Роль приходит раньше состояния нового раунда. Пока не разрешаем ход.
-                SetBagControlsEnabled(false);
-            });
-        };
-
-        _networkService.HandReceived += cards =>
+            _bagPending = false;
+            SetBagControlsEnabled(!accepted);
+            if (!accepted) ShowBagError("Мешок не принят. Проверьте карты и товар.");
+        });
+        _networkService.BagsReceived += bags => OnUi(() => ShowBags(bags));
+        _networkService.InspectResultReceived += cards => OnUi(() =>
         {
-            MainThread.BeginInvokeOnMainThread(() =>
-            {
-                HandLayout.Children.Clear();
-                _selectedCardIndexes.Clear();
-                UpdateBagCount();
+            InspectLayout.Children.Clear();
+            foreach (var card in cards)
+                InspectLayout.Children.Add(GoodsLine(card, false));
+            InspectionResult.IsVisible = true;
+        });
+    }
 
-                for (int i = 0; i < cards.Count; i++)
-                {
-                    int index = i;
-                    Card card = cards[i];
+    private static void OnUi(Action action) => MainThread.BeginInvokeOnMainThread(action);
 
-                    CheckBox checkBox = new CheckBox();
-
-                    checkBox.CheckedChanged += (_, e) =>
-                    {
-                        if (e.Value)
-                        {
-                            if (_selectedCardIndexes.Count < 5)
-                                _selectedCardIndexes.Add(index);
-                            else
-                                checkBox.IsChecked = false;
-                        }
-                        else
-                        {
-                            _selectedCardIndexes.Remove(index);
-                        }
-
-                        UpdateBagCount();
-                    };
-
-                    Label label = new Label
-                    {
-                        Text = $"{card.Name} | Стоимость: {card.Value}",
-                        VerticalOptions = LayoutOptions.Center
-                    };
-
-                    HorizontalStackLayout cardLayout = new HorizontalStackLayout
-                    {
-                        Children = { checkBox, label },
-                        Spacing = 10
-                    };
-
-                    HandLayout.Children.Add(cardLayout);
-                }
-            });
-        };
-
-        _networkService.DiscardReceived += cards =>
-        {
-            MainThread.BeginInvokeOnMainThread(() =>
-            {
-                foreach (Card card in cards)
-                {
-                    DiscardLayout.Children.Add(new Label
-                    {
-                        Text = $"{card.Name} | Стоимость: {card.Value}",
-                        FontSize = 14
-                    });
-                }
-            });
-        };
-
-        _networkService.BagsReceived += bags =>
-        {
-            MainThread.BeginInvokeOnMainThread(() =>
-            {
-                BagsLayout.Children.Clear();
-                InspectLayout.Children.Clear();
-
-                foreach (var bag in bags)
-                {
-                    Button button = new Button
-                    {
-                        Text = $"Мешок игрока {bag.Nickname} | Количество: {bag.AnnouncedCount} | Название продукта: {bag.AnnouncedProduct}",
-                        FontSize = 16
-                    };
-
-                    Button inspectButton = new Button
-                    {
-                        Text = "Check",
-                        FontSize = 12
-                    };
-
-                    Button skipButton = new Button
-                    {
-                        Text = "Skip",
-                        FontSize = 12
-                    };
-
-                    HorizontalStackLayout buttonsLayout = new HorizontalStackLayout();
-                    buttonsLayout.IsEnabled = false;
-                    _bagRows[bag.PlayerIndex] = buttonsLayout;
-
-                    buttonsLayout.Children.Add(button);
-                    buttonsLayout.Children.Add(inspectButton);
-                    buttonsLayout.Children.Add(skipButton);
-
-                    inspectButton.Clicked += async (sender, e) =>
-                    {
-                        try
-                        {
-                            await _networkService.SendInspectAsync(bag.PlayerIndex);
-                        }
-                        catch (Exception ex)
-                        {
-                            await DisplayAlertAsync("Ошибка", ex.Message, "OK");
-                        }
-                    };
-
-                    skipButton.Clicked += async (sender, e) =>
-                    {
-                        try
-                        {
-                            await _networkService.SendSkipInspectAsync(bag.PlayerIndex);
-                        }
-                        catch (Exception ex)
-                        {
-                            await DisplayAlertAsync("Ошибка", ex.Message, "OK");
-                        }
-                    };
-
-                    BagsLayout.Children.Add(buttonsLayout);
-                }
-            });
-        };
-
-        _networkService.InspectResultReceived += cards =>
-        {
-            MainThread.BeginInvokeOnMainThread(() =>
-            {
-                InspectLayout.Children.Clear();
-
-                foreach (var card in cards)
-                {
-                    InspectLayout.Children.Add(new Label
-                    {
-                        Text = $"{card.Name} | Стоимость: {card.Value}",
-                        FontSize = 14
-                    });
-                }
-            });
-        };
+    // Переставляем те же элементы, сохраняя введённые данные и выбранные карты при повороте.
+    private void ArrangeTable()
+    {
+        if (Width <= 0) return;
+        bool compact = Width < 820;
+        Stage.Padding = Width < 560 ? 12 : 24;
+        Book.ColumnDefinitions[1].Width = compact ? 0 : GridLength.Star;
+        Grid.SetColumn(LobbyPanel, compact ? 0 : 1);
+        Grid.SetRow(LobbyPanel, compact ? 1 : 0);
+        LobbyPanel.Padding = compact ? 20 : 36;
+        Hero.MinimumHeightRequest = compact ? Math.Clamp(Width * 0.78, 300, 530) : 590;
+        Masthead.Margin = new Thickness(10, compact ? 8 : 25, 10, 0);
+        Crest.HeightRequest = compact ? 28 : 54;
+        Brand.FontSize = compact ? Math.Clamp(Width / 14, 19, 32) : Math.Min(38, Width / 29);
+        Board.ColumnDefinitions[1].Width = compact ? 0 : 285;
+        Board.ColumnSpacing = compact ? 0 : 16;
+        Grid.SetColumn(Roster, compact ? 0 : 1);
+        Grid.SetRow(Roster, compact ? 1 : 0);
+        PlayPanel.Padding = Width < 560 ? 12 : 20;
+        ArrangeCards();
     }
 
     private async void OnConnectClicked(object sender, EventArgs e)
     {
-        string nickname = NicknameEntry.Text ?? "";
-        string email = EmailEntry.Text ?? "";
-        string ip = ServerIpEntry.Text ?? "";
-        string portText = ServerPortEntry.Text ?? "";
-
-        if (string.IsNullOrWhiteSpace(nickname) ||
-            string.IsNullOrWhiteSpace(email))
+        string nickname = NicknameEntry.Text?.Trim() ?? "";
+        string email = EmailEntry.Text?.Trim() ?? "";
+        string ip = ServerIpEntry.Text?.Trim() ?? "";
+        if (nickname.Length == 0 || email.Length == 0)
         {
-            await DisplayAlertAsync("Ошибка", "Введите никнейм и почту", "OK");
+            await DisplayAlertAsync("Вход", "Введите никнейм и почту.", "ОК");
+            return;
+        }
+        if (ip.Length == 0 || !int.TryParse(ServerPortEntry.Text, out int port) || port is < 1 or > 65535)
+        {
+            await DisplayAlertAsync("Вход", "Проверьте адрес и порт сервера.", "ОК");
             return;
         }
 
-        if (!int.TryParse(portText, out int port))
-        {
-            await DisplayAlertAsync("Ошибка", "Некорректный порт", "OK");
-            return;
-        }
-
+        ConnectButton.IsEnabled = false;
+        StatusLabel.Text = "Подключаемся…";
+        StatusLabel.IsVisible = true;
         await _networkService.ConnectAsync(ip, port, nickname, email);
     }
 
-    private void UpdateBagCount()
-    {
-        BagCountLabel.Text = $"Выбрано карт: {_selectedCardIndexes.Count} из 5";
-    }
+    private void OnLeaveClicked(object sender, EventArgs e) => _networkService.Disconnect();
+
+    private void UpdateBagCount() =>
+        BagCountLabel.Text = $"Выбрано {_selectedCardIndexes.Count} из 5";
 
     private void SetBagControlsEnabled(bool enabled)
     {
-        // Обмен и упаковка используют одни и те же карты. Блокируем оба действия до ответа.
         HandLayout.IsEnabled = enabled;
         ExchangeButton.IsEnabled = enabled;
         BagProductPicker.IsEnabled = enabled;
         SendBagButton.IsEnabled = enabled;
     }
 
+    private void ShowBagError(string message)
+    {
+        BagStatusLabel.Text = message;
+        BagStatusLabel.IsVisible = true;
+    }
+
     private async void OnSendBagClicked(object sender, EventArgs e)
     {
-        if (!BagLayout.IsVisible || !SendBagButton.IsEnabled)
-            return;
-
+        if (!BagLayout.IsVisible || !SendBagButton.IsEnabled) return;
         if (_selectedCardIndexes.Count is < 1 or > 5)
         {
-            BagStatusLabel.Text = "Отметьте от 1 до 5 карт в руке.";
+            ShowBagError("Выберите от 1 до 5 карт.");
             return;
         }
-
         if (BagProductPicker.SelectedItem is not string product)
         {
-            BagStatusLabel.Text = "Выберите товар для объявления.";
+            ShowBagError("Выберите товар для объявления.");
             return;
         }
 
         SetBagControlsEnabled(false);
         _bagPending = true;
-        BagStatusLabel.Text = "Отправляем мешок…";
+        BagStatusLabel.IsVisible = false;
         try
         {
-            // Карты уберём из руки только после подтверждения сервера в BagResult.
             await _networkService.SendBagAsync(_selectedCardIndexes, product);
         }
         catch (Exception ex)
         {
             _bagPending = false;
             SetBagControlsEnabled(true);
-            BagStatusLabel.Text = $"Не удалось отправить мешок: {ex.Message}";
+            ShowBagError($"Не удалось отправить мешок: {ex.Message}");
         }
     }
 
     private async void OnExchangeClicked(object sender, EventArgs e)
     {
         if (!ExchangeButton.IsEnabled) return;
-
         if (_selectedCardIndexes.Count == 0)
         {
             await DisplayAlertAsync("Обмен", "Выберите хотя бы одну карту.", "ОК");
             return;
         }
+        await MarketAsync(_selectedCardIndexes.ToList());
+    }
 
-        await _networkService.SendMarketAsync(_selectedCardIndexes);
+    private async void OnSkipMarketClicked(object sender, EventArgs e)
+    {
+        if (SkipMarketButton.IsEnabled) await MarketAsync(new List<int>());
+    }
 
-        _selectedCardIndexes.Clear();
-        // Снимаем отметки и при обмене вне очереди, когда сервер не присылает новую руку.
-        foreach (var row in HandLayout.Children.OfType<HorizontalStackLayout>())
+    private async Task MarketAsync(List<int> indexes)
+    {
+        // Новый ход откроет сервер. Пока ответ в пути, нельзя дважды обменять карты.
+        MarketActions.IsEnabled = false;
+        HandLayout.IsEnabled = false;
+        try
         {
-            foreach (var checkBox in row.Children.OfType<CheckBox>())
-                checkBox.IsChecked = false;
+            await _networkService.SendMarketAsync(indexes);
         }
-        UpdateBagCount();
+        catch (Exception ex)
+        {
+            MarketActions.IsEnabled = HandLayout.IsEnabled = true;
+            await DisplayAlertAsync("Ошибка обмена", ex.Message, "ОК");
+        }
+    }
+
+    private void OnToggleDiscard(object sender, EventArgs e)
+    {
+        DiscardLayout.IsVisible = !DiscardLayout.IsVisible;
+        if (DiscardLayout.IsVisible) ShowDiscard();
+    }
+
+    private void ShowDiscard()
+    {
+        DiscardLayout.Children.Clear();
+        foreach (var card in _discards)
+            DiscardLayout.Children.Add(GoodsLine(card, true));
     }
 }

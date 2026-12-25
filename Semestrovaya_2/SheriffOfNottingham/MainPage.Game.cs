@@ -4,153 +4,137 @@ namespace SheriffOfNottingham;
 
 public partial class MainPage
 {
-    // Индекс торговца связывает кнопки шерифа с конкретным мешком, даже при одинаковых именах.
-    private readonly Dictionary<int, HorizontalStackLayout> _bagRows = new();
+    private readonly Dictionary<int, Border> _bagRows = new();
     private bool _bagPending;
     private bool _resultsShown;
 
     private void InitializeGameState()
     {
         SetBagControlsEnabled(false);
-        ExchangeButton.IsVisible = false;
-        _networkService.StateReceived += state =>
-            MainThread.BeginInvokeOnMainThread(() => ShowState(state));
-        _networkService.GameOverReceived += result =>
-            MainThread.BeginInvokeOnMainThread(async () => await ShowResultsAsync(result));
-        _networkService.ConnectionClosed += () => MainThread.BeginInvokeOnMainThread(() =>
+        _networkService.StateReceived += state => OnUi(() => ShowState(state));
+        _networkService.GameOverReceived += result => OnUi(async () => await ShowResultsAsync(result));
+        _networkService.ConnectionClosed += () => OnUi(() =>
         {
-            // Сервер завершает соединение сразу после итогов. Оставляем их на экране.
+            // Сервер закрывает соединение и после финала. В этом случае сохраняем результаты.
             if (_resultsShown) return;
             ClearTable();
-            ConnectionLayout.IsVisible = true;
+            ConnectionLayout.IsVisible = ConnectButton.IsEnabled = true;
+            WaitingLayout.IsVisible = false;
             StatusLabel.Text = "Соединение с сервером закрыто.";
+            StatusLabel.IsVisible = true;
         });
     }
 
     private void ClearTable()
     {
         SetBagControlsEnabled(false);
-        BagLayout.IsVisible = ExchangeButton.IsVisible = SkipMarketButton.IsVisible = false;
+        Stage.VerticalOptions = LayoutOptions.Center;
+        Lobby.IsVisible = true;
+        TableLayout.IsVisible = false;
         _bagRows.Clear();
+        _discards.Clear();
+        _selectedCardIndexes.Clear();
         HandLayout.Children.Clear();
         DiscardLayout.Children.Clear();
         BagsLayout.Children.Clear();
         InspectLayout.Children.Clear();
-        PlayersLayout.Children.Clear();
-        PhaseLabel.Text = TurnLabel.Text = "";
-        RoleLabel.Text = "Ожидание начала игры...";
+        DiscardLayout.IsVisible = DiscardButton.IsVisible = InspectionResult.IsVisible = false;
     }
 
     private void ShowState(GameState state)
     {
         if (_resultsShown) return;
-
         var players = state.Players;
-        var me = players[state.YourIndex];
-        bool myTurn = state.ActiveIndex == state.YourIndex;
-        bool market = state.Phase == GamePhase.Market;
-        bool packing = state.Phase == GamePhase.Packing;
-        bool inspection = state.Phase == GamePhase.Inspection;
-
         if (state.Phase == GamePhase.Waiting)
         {
             ClearTable();
             ConnectionLayout.IsVisible = false;
-            StatusLabel.Text = $"Ожидаем игроков • {players.Length}/4";
+            WaitingLayout.IsVisible = true;
+            WaitingLabel.Text = $"За столом {players.Length} из 4 игроков";
+            Seats.Children.Clear();
+            for (int i = 0; i < 4; i++)
+            {
+                string name = i < players.Length ? players[i].Nickname : "Свободное место";
+                Seats.Children.Add(Seat(i, name, i == state.YourIndex, i >= players.Length));
+            }
+            return;
+        }
+
+        bool myTurn = state.ActiveIndex == state.YourIndex;
+        bool market = state.Phase == GamePhase.Market;
+        bool packing = state.Phase == GamePhase.Packing;
+        bool inspection = state.Phase == GamePhase.Inspection;
+        var me = players[state.YourIndex];
+        string phase = market ? "Обмен карт" : packing ? "Сбор мешков" : "Проверка мешков";
+        PhaseLabel.Text = $"Раунд {state.Round}/{GameResult.RoundLimit}  ·  {phase}";
+        Balance.Text = me.Coins.ToString();
+
+        if (state.ActiveIndex is int index)
+        {
+            string action = market ? "Выберите карты для обмена или пропустите ход." : "Проверьте мешок или пропустите торговца.";
+            TurnLabel.Text = myTurn ? $"Ваш ход. {action}" : $"Сейчас ходит {players[index].Nickname} (№{index + 1}).";
         }
         else
         {
-            StatusLabel.Text = $"Ваши монеты: {me.Coins}";
-            string phase = market ? "Обмен карт" : packing ? "Сбор мешков" : "Проверка мешков";
-            PhaseLabel.Text = $"Раунд {state.Round} • {phase}";
-            StatusLabel.Text += $" • Всего раундов: {GameResult.RoundLimit}";
-            if (state.ActiveIndex is int index)
-            {
-                string action = market ? "Обменяйте карты или пропустите обмен." : "Проверьте или пропустите мешок.";
-                TurnLabel.Text = myTurn ? $"Ваш ход. {action}" : $"Ход игрока №{index + 1} — {players[index].Nickname}";
-            }
-            else
-            {
-                int ready = players.Count(p => p.HasSubmittedBag);
-                TurnLabel.Text = $"Собрано мешков: {ready} из 3";
-            }
+            int ready = players.Count(p => p.HasSubmittedBag);
+            string prompt = me.IsSheriff ? "Дождитесь торговцев." : me.HasSubmittedBag
+                ? "Ваш мешок принят." : "Выберите от 1 до 5 карт.";
+            TurnLabel.Text = $"{prompt} Готово мешков: {ready} из 3.";
         }
 
         PlayersLayout.Children.Clear();
         for (int i = 0; i < players.Length; i++)
         {
             var p = players[i];
-            string name = p.Nickname + (i == state.YourIndex ? " (вы)" : "");
-            string role = p.IsSheriff ? " • шериф" : "";
-            string status = i == state.ActiveIndex ? " • ходит"
-                : inspection && p.HasBeenInspected ? " • проверка завершена"
-                : packing && p.HasSubmittedBag ? " • мешок готов" : "";
-            PlayersLayout.Children.Add(new Label
-            {
-                Text = $"№{i + 1} {name}{role} • монеты: {p.Coins}{status}",
-                HorizontalOptions = LayoutOptions.Center
-            });
+            string status = p.IsSheriff ? "Шериф" : "Торговец";
+            if (i == state.ActiveIndex) status += " · ходит";
+            if (inspection && p.HasBeenInspected) status += " · прошёл";
+            if (packing && p.HasSubmittedBag) status += " · готов";
+            PlayersLayout.Children.Add(Seat(i, p.Nickname, i == state.YourIndex, false,
+                p.Coins, status, i == state.ActiveIndex));
         }
 
-        // Чужое обновление не должно разблокировать повторную отправку нашего мешка.
+        // Обновление от другого игрока не должно разрешить повторную отправку мешка.
         bool canPack = packing && !me.IsSheriff && !me.HasSubmittedBag && !_bagPending;
         SetBagControlsEnabled(canPack);
-        BagLayout.IsVisible = packing && !me.IsSheriff;
-        HandLayout.IsEnabled = canPack || (market && myTurn);
-        ExchangeButton.IsVisible = ExchangeButton.IsEnabled = market && myTurn;
-        SkipMarketButton.IsVisible = SkipMarketButton.IsEnabled = market && myTurn;
-        foreach (var (index, row) in _bagRows)
-            row.IsEnabled = inspection && myTurn && !players[index].HasBeenInspected;
+        BagLayout.IsVisible = packing && !me.IsSheriff && !me.HasSubmittedBag;
+        MarketActions.IsVisible = MarketActions.IsEnabled = market && myTurn;
+        ExchangeButton.IsEnabled = SkipMarketButton.IsEnabled = market && myTurn;
+        HandLayout.IsEnabled = BagCountLabel.IsVisible = canPack || (market && myTurn);
+        InspectionPanel.IsVisible = inspection && me.IsSheriff;
+        foreach (var (seat, row) in _bagRows)
+        {
+            row.IsEnabled = inspection && myTurn && !players[seat].HasBeenInspected;
+            row.Opacity = row.IsEnabled ? 1 : 0.52;
+        }
     }
 
     private async Task ShowResultsAsync(GameResult result)
     {
         if (_resultsShown) return;
         _resultsShown = true;
-
         var winners = result.Standings.Where(s => s.IsWinner).ToArray();
-        bool won = winners.Any(s => s.PlayerIndex == result.YourIndex);
-        string title = won ? "Вы победили!" : "Игра завершена";
+        string title = winners.Any(s => s.PlayerIndex == result.YourIndex) ? "Вы победили!" : "Игра завершена";
         string names = string.Join(", ", winners.Select(s => $"№{s.PlayerIndex + 1} {s.Nickname}"));
         string message = winners.Length == 1 ? $"Победитель — {names}" : $"Победу разделили {names}";
 
-        // Вместо кнопок завершённой партии оставляем только итоговую таблицу.
-        TableLayout.Children.Clear();
-        TableLayout.Children.Add(new Label { Text = title, FontSize = 28, FontAttributes = FontAttributes.Bold });
-        TableLayout.Children.Add(new Label { Text = message, FontSize = 20 });
-        TableLayout.Children.Add(new Label { Text = "Итоговые очки складываются из монет и стоимости товаров в лавке." });
+        TableLayout.IsVisible = false;
+        Stage.VerticalOptions = LayoutOptions.Center;
+        FinalPanel.IsVisible = true;
+        Results.Children.Add(Icon("crest.png", 58));
+        Results.Children.Add(new Label { Text = title, Style = (Style)Resources["TitleStyle"], HorizontalTextAlignment = TextAlignment.Center });
+        Results.Children.Add(new Label { Text = message, HorizontalTextAlignment = TextAlignment.Center });
         foreach (var score in result.Standings)
         {
-            string you = score.PlayerIndex == result.YourIndex ? " (вы)" : "";
-            TableLayout.Children.Add(new Label
-            {
-                Text = $"№{score.PlayerIndex + 1} {score.Nickname}{you} • {score.Total} очк.\n" +
-                       $"Монеты: {score.Coins} • Товары: {score.GoodsValue}\n" +
-                       $"Легальные: {score.LegalCount} • Контрабанда: {score.ContrabandCount}",
-                FontSize = 17,
-                FontAttributes = score.IsWinner ? FontAttributes.Bold : FontAttributes.None
-            });
+            string name = score.Nickname + (score.PlayerIndex == result.YourIndex ? " (вы)" : "");
+            var info = new VerticalStackLayout { Spacing = 4 };
+            info.Children.Add(Line($"№{score.PlayerIndex + 1}  {name}  ·  {score.Total} очк.", 18, "#163E39", true));
+            info.Children.Add(Line($"Монеты: {score.Coins}   ·   Стоимость товаров: {score.GoodsValue}", 14, "#43574A"));
+            info.Children.Add(Line($"Легальные: {score.LegalCount}   ·   Контрабанда: {score.ContrabandCount}", 13, "#526057"));
+            Results.Children.Add(Panel(info, score.IsWinner ? "#FBE4A1" : "#F3EBD8", score.IsWinner ? "#CB9236" : "#E2D5BA"));
         }
-        TableLayout.Children.Add(new Label
-        {
-            Text = "При равенстве очков сравниваем число легальных товаров, затем контрабанды. При полном равенстве победа общая."
-        });
-        if (Content is ScrollView scroll)
-            await scroll.ScrollToAsync(0, 0, false);
+        Results.Children.Add(new Label { Text = "Очки складываются из монет и стоимости товаров. При равенстве сравниваем число легальных товаров, затем контрабанды. При полном равенстве победа общая." });
+        await PageScroll.ScrollToAsync(0, 0, false);
         await DisplayAlertAsync(title, message, "ОК");
-    }
-
-    private async void OnSkipMarketClicked(object sender, EventArgs e)
-    {
-        if (!SkipMarketButton.IsEnabled) return;
-        try
-        {
-            // Пустой список завершает ход на рынке без сброса карт.
-            await _networkService.SendMarketAsync(new List<int>());
-        }
-        catch (Exception ex)
-        {
-            await DisplayAlertAsync("Ошибка обмена", ex.Message, "ОК");
-        }
     }
 }
