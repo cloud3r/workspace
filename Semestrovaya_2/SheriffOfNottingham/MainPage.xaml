@@ -147,6 +147,18 @@
                             </VerticalStackLayout>
                         </VerticalStackLayout>
                     </Border>
+                    <!-- Временный слой поверх стола. Он не перехватывает нажатия на игровые кнопки. -->
+                    <Border x:Name="BagFlight" IsVisible="False" InputTransparent="True" ZIndex="5"
+                            HorizontalOptions="Center" VerticalOptions="Center" WidthRequest="236" HeightRequest="194"
+                            Stroke="#E9BC6B" StrokeThickness="2" StrokeShape="RoundRectangle 22" BackgroundColor="#153A3D">
+                        <Grid>
+                            <Grid x:Name="FlyingGoods" InputTransparent="True"/>
+                            <Image x:Name="Satchel" Source="satchel.png" HeightRequest="88" WidthRequest="88"
+                                   HorizontalOptions="Center" VerticalOptions="Center" TranslationY="14"/>
+                            <Label Text="Мешок принят" TextColor="#FFE4A5" FontFamily="OpenSansSemibold"
+                                   FontSize="16" HorizontalOptions="Center" VerticalOptions="End" Margin="0,0,0,12"/>
+                        </Grid>
+                    </Border>
                     <Border Grid.Column="1" x:Name="Roster" Padding="16" BackgroundColor="#153A3D" Stroke="#48706A"
                             StrokeShape="RoundRectangle 16" VerticalOptions="Start">
                         <VerticalStackLayout Spacing="12">

@@ -86,6 +86,9 @@ public partial class MainPage
 
     private void ShowHand(List<Card> cards)
     {
+        // Обмен может прийти до конца раздачи. Отменяем движение прежней руки.
+        HandLayout.AbortAnimation(DealKey);
+        _hand = cards;
         HandLayout.Children.Clear();
         _selectedCardIndexes.Clear();
         UpdateBagCount();

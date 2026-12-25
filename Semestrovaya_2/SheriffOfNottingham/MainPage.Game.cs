@@ -27,6 +27,7 @@ public partial class MainPage
 
     private void ClearTable()
     {
+        ResetAnimations();
         SetBagControlsEnabled(false);
         Stage.VerticalOptions = LayoutOptions.Center;
         Lobby.IsVisible = true;
@@ -64,6 +65,11 @@ public partial class MainPage
         bool market = state.Phase == GamePhase.Market;
         bool packing = state.Phase == GamePhase.Packing;
         bool inspection = state.Phase == GamePhase.Inspection;
+        if (market && state.Round != _dealtRound)
+        {
+            _dealtRound = state.Round;
+            DealCards();
+        }
         var me = players[state.YourIndex];
         string phase = market ? "Обмен карт" : packing ? "Сбор мешков" : "Проверка мешков";
         PhaseLabel.Text = $"Раунд {state.Round}/{GameResult.RoundLimit}  ·  {phase}";
@@ -113,6 +119,7 @@ public partial class MainPage
     {
         if (_resultsShown) return;
         _resultsShown = true;
+        ResetAnimations();
         var winners = result.Standings.Where(s => s.IsWinner).ToArray();
         string title = winners.Any(s => s.PlayerIndex == result.YourIndex) ? "Вы победили!" : "Игра завершена";
         string names = string.Join(", ", winners.Select(s => $"№{s.PlayerIndex + 1} {s.Nickname}"));
