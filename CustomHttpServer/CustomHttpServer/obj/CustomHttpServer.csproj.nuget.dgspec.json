@@ -1,23 +1,23 @@
 {
   "format": 1,
   "restore": {
-    "C:\\Users\\Clouder\\Desktop\\WorkSpace\\CustomHttpServer\\CustomHttpServer\\CustomHttpServer.csproj": {}
+    "C:\\Users\\Дамир\\Desktop\\workspace\\CustomHttpServer\\CustomHttpServer\\CustomHttpServer.csproj": {}
   },
   "projects": {
-    "C:\\Users\\Clouder\\Desktop\\WorkSpace\\CustomHttpServer\\CustomHttpServer\\CustomHttpServer.csproj": {
+    "C:\\Users\\Дамир\\Desktop\\workspace\\CustomHttpServer\\CustomHttpServer\\CustomHttpServer.csproj": {
       "version": "1.0.0",
       "restore": {
-        "projectUniqueName": "C:\\Users\\Clouder\\Desktop\\WorkSpace\\CustomHttpServer\\CustomHttpServer\\CustomHttpServer.csproj",
+        "projectUniqueName": "C:\\Users\\Дамир\\Desktop\\workspace\\CustomHttpServer\\CustomHttpServer\\CustomHttpServer.csproj",
         "projectName": "CustomHttpServer",
-        "projectPath": "C:\\Users\\Clouder\\Desktop\\WorkSpace\\CustomHttpServer\\CustomHttpServer\\CustomHttpServer.csproj",
-        "packagesPath": "C:\\Users\\Clouder\\.nuget\\packages\\",
-        "outputPath": "C:\\Users\\Clouder\\Desktop\\WorkSpace\\CustomHttpServer\\CustomHttpServer\\obj\\",
+        "projectPath": "C:\\Users\\Дамир\\Desktop\\workspace\\CustomHttpServer\\CustomHttpServer\\CustomHttpServer.csproj",
+        "packagesPath": "C:\\Users\\Дамир\\.nuget\\packages\\",
+        "outputPath": "C:\\Users\\Дамир\\Desktop\\workspace\\CustomHttpServer\\CustomHttpServer\\obj\\",
         "projectStyle": "PackageReference",
         "fallbackFolders": [
           "C:\\Program Files (x86)\\Microsoft Visual Studio\\Shared\\NuGetPackages"
         ],
         "configFilePaths": [
-          "C:\\Users\\Clouder\\AppData\\Roaming\\NuGet\\NuGet.Config",
+          "C:\\Users\\Дамир\\AppData\\Roaming\\NuGet\\NuGet.Config",
           "C:\\Program Files (x86)\\NuGet\\Config\\Microsoft.VisualStudio.FallbackLocation.config",
           "C:\\Program Files (x86)\\NuGet\\Config\\Microsoft.VisualStudio.Offline.config"
         ],
@@ -26,6 +26,7 @@
         ],
         "sources": {
           "C:\\Program Files (x86)\\Microsoft SDKs\\NuGetPackages\\": {},
+          "C:\\Users\\Дамир\\source\\repos\\MonteCarloModels\\bin\\Debug": {},
           "https://api.nuget.org/v3/index.json": {}
         },
         "frameworks": {
@@ -45,12 +46,18 @@
           "auditLevel": "low",
           "auditMode": "all"
         },
-        "SdkAnalysisLevel": "10.0.300"
+        "SdkAnalysisLevel": "10.0.400"
       },
       "frameworks": {
         "net10.0": {
           "framework": "net10.0",
           "targetAlias": "net10.0",
+          "dependencies": {
+            "System.Text.Encodings.Web": {
+              "target": "Package",
+              "version": "[11.0.0-rc.1.26425.128, )"
+            }
+          },
           "imports": [
             "net461",
             "net462",
@@ -67,7 +74,7 @@
               "privateAssets": "all"
             }
           },
-          "runtimeIdentifierGraphPath": "C:\\Program Files\\dotnet\\sdk\\10.0.302/PortableRuntimeIdentifierGraph.json",
+          "runtimeIdentifierGraphPath": "C:\\Users\\Дамир\\.dotnet\\sdk\\10.0.401/PortableRuntimeIdentifierGraph.json",
           "packagesToPrune": {
             "Microsoft.CSharp": "(,4.7.32767]",
             "Microsoft.VisualBasic": "(,10.4.32767]",

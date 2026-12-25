@@ -1,0 +1,806 @@
+﻿using System.Net;
+using System.Net.Sockets;
+using System.Text;
+using System.Text.Json;
+using SheriffServer.Models;
+
+namespace SheriffServer.Services;
+
+public class NetworkServer
+{
+    private readonly TcpListener _listener;
+    private readonly List<Player> _players = new();
+    private readonly List<TcpClient> _clients = new();
+    private readonly object _playersLock = new();
+    private readonly CardDeck _deck = new();
+    private readonly Dictionary<TcpClient, Player> _playerConnections = new();
+    private int _currentMarketPlayerIndex = 0;
+    private int _sheriffIndex = 0;
+
+    public NetworkServer(int port)
+    {
+        _listener = new TcpListener(IPAddress.Any, port);
+    }
+
+    public async Task StartAsync()
+    {
+        _listener.Start();
+
+        Console.WriteLine("Сервер запущен! Ожидание игроков...");
+
+        while (true)
+        {
+            TcpClient client = await _listener.AcceptTcpClientAsync();
+
+            Console.WriteLine($"Подключился игрок: {client.Client.RemoteEndPoint}");
+
+            _ = HandleClientAsync(client);
+        }
+    }
+
+    private async Task HandleClientAsync(TcpClient client)
+    {
+        Player? connectedPlayer = null;
+
+        lock (_playersLock)
+        {
+            _clients.Add(client);
+        }
+
+        using (client)
+        {
+            NetworkStream stream = client.GetStream();
+
+            using StreamReader reader = new StreamReader(stream, Encoding.UTF8);
+
+            try
+            {
+                while (true)
+                {
+                    string? message = await reader.ReadLineAsync();
+
+                    Console.WriteLine($"Получено сообщение: {message}");
+
+                    if (message == null)
+                        break;
+
+                    JsonDocument document = JsonDocument.Parse(message);
+
+                    string? type = document.RootElement
+                        .GetProperty("type")
+                        .GetString();
+
+                    if (type == "Join")
+                    {
+                        NetworkMessage<JoinData>? networkMessage =
+                            JsonSerializer.Deserialize<NetworkMessage<JoinData>>(
+                                message,
+                                new JsonSerializerOptions
+                                {
+                                    PropertyNameCaseInsensitive = true
+                                });
+
+                        if (networkMessage?.Data == null)
+                            continue;
+
+                        Player player = new Player(
+                            networkMessage.Data.Nickname,
+                            networkMessage.Data.Email);
+
+                        lock (_playersLock)
+                        {
+                            if (_players.Count >= 4)
+                            {
+                                Console.WriteLine("Комната уже заполнена!");
+                                client.Close();
+                                break;
+                            }
+
+                            _players.Add(player);
+                            _playerConnections[client] = player;
+                            connectedPlayer = player;
+                        }
+
+                        Console.WriteLine($"Игрок зарегистрирован: {player.Nickname}");
+
+                        await SendPlayersAsync();
+
+                        int playerCount;
+
+                        lock (_playersLock)
+                        {
+                            playerCount = _players.Count;
+                        }
+
+                        Console.WriteLine($"Игроков в комнате: {playerCount}/4");
+
+                        if (playerCount == 4)
+                        {
+                            Console.WriteLine("Все игроки подключились! Начинаем игру.");
+
+                            lock (_playersLock)
+                            {
+                                foreach (Player currentPlayer in _players)
+                                {
+                                    for (int i = 0; i < 6; i++)
+                                    {
+                                        Card? card = _deck.DrawCard();
+
+                                        if (card != null)
+                                            currentPlayer.Hand.Add(card);
+                                    }
+
+                                    Console.WriteLine(
+                                        $"{currentPlayer.Nickname} получил {currentPlayer.Hand.Count} карт.");
+                                }
+                            }
+
+                            List<KeyValuePair<TcpClient, Player>> connections;
+
+                            lock (_playersLock)
+                            {
+                                connections = _playerConnections.ToList();
+                            }
+
+                            foreach (var connection in connections)
+                            {
+                                await SendHandAsync(connection.Key, connection.Value);
+                            }
+
+                            await SendStartAsync();
+                            StartMarket();
+                        }
+                    }
+                    else if (type == "Market")
+                    {
+                        NetworkMessage<MarketData>? marketMessage =
+                            JsonSerializer.Deserialize<NetworkMessage<MarketData>>(
+                                message,
+                                new JsonSerializerOptions
+                                {
+                                    PropertyNameCaseInsensitive = true
+                                });
+
+                        if (marketMessage?.Data != null)
+                        {
+                            await HandleMarketAsync(client, marketMessage.Data);
+                        }
+                    }
+                    
+                    else if (type == "Bag")
+                    {
+                        NetworkMessage<BagData>? bagMessage = 
+                            JsonSerializer.Deserialize<NetworkMessage<BagData>>(
+                            message,
+                            new JsonSerializerOptions
+                            {
+                                PropertyNameCaseInsensitive = true
+                            });
+                        
+                        if (bagMessage?.Data != null)
+                        {
+                            await HandleBagAsync(client, bagMessage.Data);
+                        }
+                    }
+                    
+                    else if (type == "Inspect")
+                    {
+                        NetworkMessage<InspectData>? inspectMessage =
+                            JsonSerializer.Deserialize<NetworkMessage<InspectData>>(
+                                message,
+                                new JsonSerializerOptions
+                                {
+                                    PropertyNameCaseInsensitive = true
+                                });
+
+                        if (inspectMessage?.Data != null)
+                        {
+                            await HandleInspectAsync(client, inspectMessage.Data);
+                        }
+                    }
+                    else if (type == "SkipInspect")
+                    {
+                        NetworkMessage<InspectData>? skipInspectMessage =
+                            JsonSerializer.Deserialize<NetworkMessage<InspectData>>(
+                                message,
+                                new JsonSerializerOptions
+                                {
+                                    PropertyNameCaseInsensitive = true
+                                });
+
+                        if (skipInspectMessage?.Data != null)
+                        {
+                            await HandleSkipInspectAsync(client, skipInspectMessage.Data);
+                        }
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"Ошибка соединения: {ex.Message}");
+            }
+            finally
+            {
+                lock (_playersLock)
+                {
+                    _clients.Remove(client);
+                    _playerConnections.Remove(client);
+
+                    if (connectedPlayer != null)
+                    {
+                        _players.Remove(connectedPlayer);
+                    }
+                }
+
+                Console.WriteLine("Игрок отключился.");
+
+                await SendPlayersAsync();
+            }
+        }
+    }
+
+    private async Task SendPlayersAsync()
+    {
+        List<Player> players;
+
+        lock (_playersLock)
+        {
+            players = _players.ToList();
+        }
+
+        NetworkMessage<List<Player>> message = new NetworkMessage<List<Player>>
+        {
+            Type = "Players",
+            Data = players
+        };
+
+        string json = JsonSerializer.Serialize(message);
+
+        byte[] bytes = Encoding.UTF8.GetBytes(json + "\n");
+
+        List<TcpClient> clients;
+
+        lock (_playersLock)
+        {
+            clients = _clients.ToList();
+        }
+
+        foreach (TcpClient client in clients)
+        {
+            try
+            {
+                NetworkStream stream = client.GetStream();
+
+                await stream.WriteAsync(bytes);
+            }
+            catch
+            {
+                Console.WriteLine("Не удалось отправить список игроков.");
+            }
+        }
+    }
+
+    private async Task SendStartAsync()
+    {
+        NetworkMessage<List<Player>> message = new NetworkMessage<List<Player>>
+        {
+            Type = "Start",
+            Data = null
+        };
+
+        string json = JsonSerializer.Serialize(message);
+
+        byte[] bytes = Encoding.UTF8.GetBytes(json + "\n");
+
+        List<TcpClient> clients;
+
+        lock (_playersLock)
+        {
+            clients = _clients.ToList();
+        }
+
+        foreach (TcpClient client in clients)
+        {
+            try
+            {
+                await client.GetStream().WriteAsync(bytes);
+            }
+            catch
+            {
+                Console.WriteLine("Не удалось отправить сообщение о начале игры.");
+            }
+        }
+    }
+
+    private async Task SendHandAsync(TcpClient client, Player player)
+    {
+        NetworkMessage<List<Card>> message = new NetworkMessage<List<Card>>
+        {
+            Type = "Hand",
+            Data = player.Hand
+        };
+
+        string json = JsonSerializer.Serialize(message);
+
+        byte[] bytes = Encoding.UTF8.GetBytes(json + "\n");
+
+        await client.GetStream().WriteAsync(bytes);
+    }
+
+    private async Task HandleMarketAsync(TcpClient client, MarketData data)
+    {
+        Player? player;
+        
+        lock (_playersLock)
+        {
+            if (!_playerConnections.TryGetValue(client, out player))
+                return;
+        }
+
+        if (player.HasMarketed || _players[_currentMarketPlayerIndex] != player)
+        {
+            return;
+        }
+
+        List<int> indexes = data.CardIndexes
+            .Distinct()
+            .OrderByDescending(index => index)
+            .ToList();
+
+        if (indexes.Count > 5)
+            return;
+
+        foreach (int index in indexes)
+        {
+            if (index < 0 || index >= player.Hand.Count)
+                return;
+        }
+        
+        int handSize = player.Hand.Count;
+        
+        List<Card> discardedCards = indexes
+            .Select(index => player.Hand[index])
+            .ToList();
+        
+        foreach (int index in indexes)
+        {
+            player.Hand.RemoveAt(index);
+        }
+        
+        while (player.Hand.Count < handSize)
+        {
+            Card? card = _deck.DrawCard();
+
+            if (card == null)
+                break;
+
+            player.Hand.Add(card);
+        }
+        
+        _deck.AddToDiscard(discardedCards);
+        
+        if (discardedCards.Count > 0)
+            await SendDiscardAsync(discardedCards);
+        
+        await SendHandAsync(client, player);
+        
+        player.HasMarketed = true;
+        if (AllPlayersMarketed() == false)
+        {
+            NextPlayerMarket();
+        }
+        
+        Console.WriteLine(
+            $"{player.Nickname} сбросил {discardedCards.Count} карт.");
+    }
+
+    private async Task HandleBagAsync(TcpClient client, BagData data)
+    {
+        Player? player;
+        
+        lock (_playersLock)
+        {
+            if (!_playerConnections.TryGetValue(client, out player))
+                return;
+        }
+
+        if (player.IsSheriff == true || player.HasSubmittedBag == true)
+        {
+            return;
+        }
+
+        if (data.CardIndexes.Count < 1 || data.CardIndexes.Count > 5)
+        {
+            return;
+        }
+
+        if (data.CardIndexes.Count != data.AnnouncedCount)
+        {
+            return;
+        }
+        
+        List<int> indexes = data.CardIndexes
+            .OrderByDescending(index => index)
+            .ToList();
+        
+        foreach (int index in indexes)
+        {
+            if (index < 0 || index >= player.Hand.Count)
+                return;
+        }
+
+        if (indexes.Count() != indexes.Distinct().Count())
+        {
+            return;
+        }
+        
+        List<Card> bagCards = indexes.Select(index => player.Hand[index]).ToList();
+        
+        player.Bag.Cards.AddRange(bagCards);
+
+        foreach (int index in indexes)
+        {
+            player.Hand.RemoveAt(index);
+        }
+        
+        player.Bag.AnnouncedCount = data.AnnouncedCount;
+        player.Bag.AnnouncedProduct = data.AnnouncedProduct;
+        player.HasSubmittedBag = true;
+
+        if (AllPlayersSubmittedBag() == true)
+        {
+            Console.WriteLine("Все игроки подготовили свои мешки");
+            
+            List<BagInfo> listReadyBags = new List<BagInfo>();
+
+            for (int i = 0; i < _players.Count; i++)
+            {
+                if (_players[i].IsSheriff == true)
+                {
+                    continue;
+                }
+                BagInfo info = new BagInfo
+                {
+                    Nickname =  _players[i].Nickname,
+                    AnnouncedCount = _players[i].Bag.AnnouncedCount,
+                    AnnouncedProduct = _players[i].Bag.AnnouncedProduct,
+                    PlayerIndex = i
+                };
+                listReadyBags.Add(info);
+            }
+            
+            TcpClient? sheriffClient = null;
+            
+            foreach (var players in _playerConnections)
+            {
+                if (players.Value.IsSheriff == true)
+                {
+                    sheriffClient = players.Key;
+                    break;
+                }
+            }
+
+            if (sheriffClient != null)
+            {
+                NetworkMessage<List<BagInfo>> message = new NetworkMessage<List<BagInfo>>
+                {
+                    Type = "Bags",
+                    Data = listReadyBags
+                };
+                
+                string jsonMessage = JsonSerializer.Serialize(message);
+                byte[] jsonBytes = Encoding.UTF8.GetBytes(jsonMessage+"\n");
+                NetworkStream stream = sheriffClient.GetStream();
+                await stream.WriteAsync(jsonBytes, 0, jsonBytes.Length);
+            }
+        }
+    }
+        
+    private async Task SendDiscardAsync(List<Card> cards)
+    {
+        NetworkMessage<List<Card>> message = new NetworkMessage<List<Card>>
+        {
+            Type = "Discard",
+            Data = cards
+        };
+
+        string json = JsonSerializer.Serialize(message);
+
+        List<TcpClient> clients;
+
+        lock (_playersLock)
+        {
+            clients = _clients.ToList();
+        }
+
+        foreach (TcpClient client in clients)
+        {
+            if (!client.Connected)
+                continue;
+
+            try
+            {
+                NetworkStream stream = client.GetStream();
+
+                byte[] data = Encoding.UTF8.GetBytes(json + "\n");
+
+                await stream.WriteAsync(data);
+            }
+            catch {}
+        }
+    }
+    
+    private async Task HandleInspectAsync(TcpClient client, InspectData inspectMessageData)
+    {
+        Player? sheriff;
+
+        lock (_playersLock)
+        {
+            _playerConnections.TryGetValue(client, out sheriff);
+        }
+
+        if (sheriff == null || !sheriff.IsSheriff)
+        {
+            return;
+        }
+        
+        if (inspectMessageData.PlayerIndex < 0 || inspectMessageData.PlayerIndex >= _players.Count)
+        {
+            return;
+        }
+        
+        Player seller = _players[inspectMessageData.PlayerIndex];
+
+        if (seller.IsSheriff)
+        {
+            return;
+        }
+
+        if (seller.HasBeenInspected)
+        {
+            return;
+        }
+        
+        List<Card> bagsCards = seller.Bag.Cards.ToList();
+
+        bool hasDifferentProduct = seller.Bag.Cards.Any(s => s.Name != seller.Bag.AnnouncedProduct);
+
+        if (hasDifferentProduct)
+        {
+            Console.WriteLine($"{seller.Nickname} обманул шерифа");
+            
+            List<Card> confiscatedCards = seller.Bag.Cards.Where(s => s.Name != seller.Bag.AnnouncedProduct).ToList();
+
+            int sum = confiscatedCards.Sum(s => s.Penalty);
+            
+            seller.Coins -= sum;
+            sheriff.Coins += sum;
+            
+            seller.Bag.Cards.RemoveAll(s => confiscatedCards.Contains(s));
+            _deck.AddToDiscard(confiscatedCards);
+            
+            seller.Stall.AddRange(seller.Bag.Cards);
+            seller.Bag.Cards.Clear();
+        }
+        else
+        {
+            Console.WriteLine($"{seller.Nickname} не обманул шерифа");
+            
+            int totalPenalty = seller.Bag.Cards.Sum(s => s.Penalty);
+            sheriff.Coins -= totalPenalty;
+            seller.Coins += totalPenalty;
+            seller.Stall.AddRange(seller.Bag.Cards);
+            seller.Bag.Cards.Clear();
+        }
+        
+        seller.HasBeenInspected = true;
+        
+        TcpClient? sheriffClient = null;
+
+        foreach (var player in _playerConnections)
+        {
+            if (player.Value.IsSheriff == true)
+            {
+                sheriffClient = player.Key;
+                break;
+            }
+        }
+
+        if (sheriffClient != null)
+        {
+            NetworkMessage<List<Card>> msg = new NetworkMessage<List<Card>>
+            {
+                Type = "InspectResult",
+                Data = bagsCards
+            };
+            
+            string jsonMessage = JsonSerializer.Serialize(msg);
+            byte[] jsonBytes = Encoding.UTF8.GetBytes(jsonMessage + "\n");
+            NetworkStream stream = sheriffClient.GetStream();
+            await stream.WriteAsync(jsonBytes, 0, jsonBytes.Length);
+        }  
+        
+        if (AllBagsProcessed())
+        {
+            await NextRound();
+        }
+    }
+
+    private async Task HandleSkipInspectAsync(TcpClient client, InspectData inspectMessageData)
+    {
+        Player? sheriff;
+        lock (_playersLock)
+        {
+            _playerConnections.TryGetValue(client, out sheriff);
+        }
+
+        if (sheriff == null || !sheriff.IsSheriff)
+        {
+            return;
+        }
+
+        if (inspectMessageData.PlayerIndex < 0 || inspectMessageData.PlayerIndex >= _players.Count)
+        {
+            return;
+        }
+        
+        Player seller = _players[inspectMessageData.PlayerIndex];
+
+        if (seller.IsSheriff || seller.HasBeenInspected)
+        {
+            return;
+        }
+        
+        seller.Stall.AddRange(seller.Bag.Cards);
+        seller.Bag.Cards.Clear();
+        seller.HasBeenInspected = true;
+
+        if (AllBagsProcessed())
+        {
+            await NextRound();
+        }
+    }
+    
+    private void StartMarket()
+    {
+        for (int i = 0; i < _players.Count; i++)
+        {
+            _players[i].IsSheriff = false;
+        }
+        
+       _players[_sheriffIndex].IsSheriff = true;
+
+       for (int i = 0; i < _players.Count; i++)
+       {
+           if (_players[i].IsSheriff == false)
+           {
+               _currentMarketPlayerIndex = i;
+               break;
+           }
+       }
+    }
+    
+    private async Task NextRound()
+    {
+        _sheriffIndex++;
+
+        if (_sheriffIndex >= _players.Count)
+        {
+            _sheriffIndex = 0;
+        }
+        
+        for (int i = 0; i < _players.Count; i++)
+        {
+            _players[i].HasMarketed = false;
+            _players[i].HasSubmittedBag = false;
+            _players[i].HasBeenInspected = false;
+            
+            _players[i].Bag.Cards.Clear();
+            _players[i].Bag.AnnouncedCount = 0;
+            _players[i].Bag.AnnouncedProduct = "";
+            
+            while (_players[i].Hand.Count < 6)
+            {
+                _players[i].Hand.Add(_deck.DrawCard());
+            }
+        }
+        
+        StartMarket();
+        await SendHandsAsync(); 
+    }
+
+    private void NextPlayerMarket()
+    {
+        if ((_currentMarketPlayerIndex + 1)%_players.Count != 0)
+        {
+            _currentMarketPlayerIndex++;
+        }
+        else
+        {
+            _currentMarketPlayerIndex = 0;
+        }
+
+        if (_players[_currentMarketPlayerIndex].IsSheriff == true)
+        {
+            if ((_currentMarketPlayerIndex + 1) % _players.Count != 0)
+            {
+                _currentMarketPlayerIndex++;
+            }
+            else
+            {
+                _currentMarketPlayerIndex = 0;
+            }
+        }
+    }
+
+    private bool AllPlayersMarketed()
+    {
+        for (int i = 0; i < _players.Count; i++)
+        {
+            if (_players[i].IsSheriff == true)
+            {
+                continue;
+            }
+
+            if (_players[i].HasMarketed == false)
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+    
+    private bool AllPlayersSubmittedBag()
+    {
+        for (int i = 0; i < _players.Count; i++)
+        {
+            if (_players[i].IsSheriff == true)
+            {
+                continue;
+            }
+
+            if (_players[i].HasSubmittedBag == false)
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+    
+    private bool AllBagsProcessed()
+    {
+        for (int i = 0; i < _players.Count; i++)
+        {
+            if (_players[i].IsSheriff)
+            {
+                continue;
+            }
+
+            if (_players[i].HasBeenInspected == false)
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private async Task SendHandsAsync()
+    {
+        foreach (var player in _playerConnections.Values)
+        {
+            var hand = player.Hand;
+
+            NetworkMessage<List<Card>> message = new NetworkMessage<List<Card>>
+            {
+                Type = "Hand",
+                Data = hand
+            };
+            
+            string json = JsonSerializer.Serialize(message);
+            byte[] messageBytes = Encoding.UTF8.GetBytes(json + "\n");
+            TcpClient client = _playerConnections.FirstOrDefault(x => x.Value == player).Key;
+            NetworkStream stream = client.GetStream();
+            await stream.WriteAsync(messageBytes, 0, messageBytes.Length);
+        }
+    }
+}

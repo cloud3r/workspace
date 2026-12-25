@@ -17,4 +17,8 @@
         </Content>
     </ItemGroup>
 
+    <ItemGroup>
+      <PackageReference Include="System.Text.Encodings.Web" Version="11.0.0-rc.1.26425.128" />
+    </ItemGroup>
+
 </Project>

@@ -1,0 +1,15 @@
+C:\Users\Clouder\Desktop\ORIS\Semestrovaya_2\SheriffOfNottingham\SheriffServer\obj\Debug\net10.0\SheriffServer.GeneratedMSBuildEditorConfig.editorconfig
+C:\Users\Clouder\Desktop\ORIS\Semestrovaya_2\SheriffOfNottingham\SheriffServer\obj\Debug\net10.0\SheriffServer.AssemblyInfoInputs.cache
+C:\Users\Clouder\Desktop\ORIS\Semestrovaya_2\SheriffOfNottingham\SheriffServer\obj\Debug\net10.0\SheriffServer.AssemblyInfo.cs
+C:\Users\Clouder\Desktop\ORIS\Semestrovaya_2\SheriffOfNottingham\SheriffServer\obj\Debug\net10.0\SheriffServer.csproj.CoreCompileInputs.cache
+C:\Users\Clouder\Desktop\ORIS\Semestrovaya_2\SheriffOfNottingham\SheriffServer\obj\Debug\net10.0\SheriffServer.sourcelink.json
+C:\Users\Clouder\Desktop\ORIS\Semestrovaya_2\SheriffOfNottingham\SheriffServer\bin\Debug\net10.0\SheriffServer.exe
+C:\Users\Clouder\Desktop\ORIS\Semestrovaya_2\SheriffOfNottingham\SheriffServer\bin\Debug\net10.0\SheriffServer.deps.json
+C:\Users\Clouder\Desktop\ORIS\Semestrovaya_2\SheriffOfNottingham\SheriffServer\bin\Debug\net10.0\SheriffServer.runtimeconfig.json
+C:\Users\Clouder\Desktop\ORIS\Semestrovaya_2\SheriffOfNottingham\SheriffServer\bin\Debug\net10.0\SheriffServer.dll
+C:\Users\Clouder\Desktop\ORIS\Semestrovaya_2\SheriffOfNottingham\SheriffServer\bin\Debug\net10.0\SheriffServer.pdb
+C:\Users\Clouder\Desktop\ORIS\Semestrovaya_2\SheriffOfNottingham\SheriffServer\obj\Debug\net10.0\SheriffServer.dll
+C:\Users\Clouder\Desktop\ORIS\Semestrovaya_2\SheriffOfNottingham\SheriffServer\obj\Debug\net10.0\refint\SheriffServer.dll
+C:\Users\Clouder\Desktop\ORIS\Semestrovaya_2\SheriffOfNottingham\SheriffServer\obj\Debug\net10.0\SheriffServer.pdb
+C:\Users\Clouder\Desktop\ORIS\Semestrovaya_2\SheriffOfNottingham\SheriffServer\obj\Debug\net10.0\SheriffServer.genruntimeconfig.cache
+C:\Users\Clouder\Desktop\ORIS\Semestrovaya_2\SheriffOfNottingham\SheriffServer\obj\Debug\net10.0\ref\SheriffServer.dll

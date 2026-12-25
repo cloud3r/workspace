@@ -11,7 +11,7 @@ public class StaticFilesHandler : Handler
         var response = context.Response;
         string path = request.Url!.LocalPath;
 
-        Console.WriteLine($"StaticFilesHandler: {request.HttpMethod} {request.Url}");
+        Console.WriteLine($"[StaticFilesHandler]: {request.HttpMethod} {request.Url}");
 
         try
         {

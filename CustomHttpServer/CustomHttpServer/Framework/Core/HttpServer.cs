@@ -52,7 +52,7 @@ public class HttpServer
         try
         {
             await _chain.HandleRequest(context);
-            Console.WriteLine($"Обработан запрос: {context.Request.Url}");
+            Console.WriteLine($"[ProcessRequestAsync] Обработан запрос: {context.Request.Url}");
         }
         catch (Exception ex)
         {

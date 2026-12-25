@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="SheriffOfNottingham/SheriffOfNottingham.csproj" />
+  <Project Path="SheriffServer/SheriffServer.csproj" />
+</Solution>

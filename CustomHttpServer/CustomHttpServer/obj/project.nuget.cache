@@ -1,8 +1,10 @@
 {
   "version": 2,
-  "dgSpecHash": "MmZOX7fZ/Ao=",
+  "dgSpecHash": "FUbCsv17l4g=",
   "success": true,
-  "projectFilePath": "C:\\Users\\Clouder\\Desktop\\WorkSpace\\CustomHttpServer\\CustomHttpServer\\CustomHttpServer.csproj",
-  "expectedPackageFiles": [],
+  "projectFilePath": "C:\\Users\\Дамир\\Desktop\\workspace\\CustomHttpServer\\CustomHttpServer\\CustomHttpServer.csproj",
+  "expectedPackageFiles": [
+    "C:\\Users\\Дамир\\.nuget\\packages\\system.text.encodings.web\\11.0.0-rc.1.26425.128\\system.text.encodings.web.11.0.0-rc.1.26425.128.nupkg.sha512"
+  ],
   "logs": []
 }

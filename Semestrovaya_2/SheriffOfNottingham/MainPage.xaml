@@ -1,0 +1,117 @@
+﻿<ContentPage
+    xmlns="http://schemas.microsoft.com/dotnet/2021/maui"
+    xmlns:x="http://schemas.microsoft.com/winfx/2009/xaml"
+    x:Class="SheriffOfNottingham.MainPage"
+    Title="Sheriff of Nottingham">
+
+    <ScrollView>
+        <VerticalStackLayout
+            Padding="30"
+            Spacing="15">
+
+            <Label
+                Text="Шериф Ноттингема"
+                FontSize="28"
+                HorizontalOptions="Center"/>
+
+            <!-- Подключение -->
+            <VerticalStackLayout
+                x:Name="ConnectionLayout"
+                Spacing="10">
+
+                <Entry
+                    x:Name="NicknameEntry"
+                    Placeholder="Введите никнейм"/>
+
+                <Entry
+                    x:Name="EmailEntry"
+                    Placeholder="Введите электронную почту"
+                    Keyboard="Email"/>
+
+                <Entry
+                    x:Name="ServerIpEntry"
+                    Placeholder="IP сервера"
+                    Text="127.0.0.1"/>
+
+                <Entry
+                    x:Name="ServerPortEntry"
+                    Placeholder="Порт сервера"
+                    Text="8888"
+                    Keyboard="Numeric"/>
+
+                <Button
+                    Text="Подключиться"
+                    Clicked="OnConnectClicked"/>
+
+            </VerticalStackLayout>
+
+            <Label
+                x:Name="StatusLabel"
+                Text="Не подключено"
+                HorizontalOptions="Center"/>
+
+            <!-- Роль игрока -->
+            <Label
+                x:Name="RoleLabel"
+                Text="Ожидание начала игры..."
+                FontSize="22"
+                FontAttributes="Bold"
+                HorizontalOptions="Center"
+                TextColor="DarkBlue"/>
+
+            <Label
+                Text="Игроки в комнате:"
+                FontSize="20"
+                HorizontalOptions="Center"/>
+
+            <VerticalStackLayout
+                x:Name="PlayersLayout"
+                Spacing="8"/>
+
+            <Label
+                Text="Мои карты:"
+                FontSize="20"
+                HorizontalOptions="Center"/>
+
+            <VerticalStackLayout
+                x:Name="HandLayout"
+                Spacing="8"/>
+
+            <Button
+                Text="Обменять выбранные карты"
+                Clicked="OnExchangeClicked"/>
+
+            <Label
+                Text="Сброшенные карты:"
+                FontSize="20"
+                FontAttributes="Bold"
+                HorizontalOptions="Center"/>
+
+            <VerticalStackLayout
+                x:Name="DiscardLayout"
+                Spacing="5"/>
+
+            <Label
+                Text="Мешки игроков:"
+                FontSize="20"
+                FontAttributes="Bold"
+                HorizontalOptions="Center"/>
+
+            <VerticalStackLayout
+                x:Name="BagsLayout"
+                Spacing="8"/>
+
+            <Label
+                Text="Результат проверки:"
+                FontSize="20"
+                FontAttributes="Bold"
+                HorizontalOptions="Center"/>
+
+            <VerticalStackLayout
+                x:Name="InspectLayout"
+                Spacing="5"/>
+
+        </VerticalStackLayout>
+    </ScrollView>
+
+</ContentPage>
