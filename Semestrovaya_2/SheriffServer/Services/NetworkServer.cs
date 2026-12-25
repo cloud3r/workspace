@@ -20,6 +20,7 @@ public class NetworkServer
     private bool _bagsSentToSheriff;
     private readonly RoomLock _room = new();
     private int _round;
+    private bool _finished;
 
     // Для локальных проверок сервер может слушать только loopback на свободном порту.
     public NetworkServer(IPAddress address, int port) => _listener = new TcpListener(address, port);
@@ -80,6 +81,9 @@ public class NetworkServer
 
                     // Ждём данные вне очереди, чтобы медленный игрок не останавливал остальных.
                     using var turn = await _room.EnterAsync();
+                    // После последнего решения шерифа команды старой партии больше не принимаются.
+                    if (_finished) break;
+
                     if (type == "Join" && connectedPlayer != null)
                         continue;
 
@@ -262,6 +266,9 @@ public class NetworkServer
 
                 Console.WriteLine("Игрок отключился.");
 
+                if (_players.Count == 0)
+                    _finished = false;
+
                 await SendPlayersAsync();
                 await SendStateAsync();
             }
@@ -295,6 +302,8 @@ public class NetworkServer
 
     private async Task SendStateAsync()
     {
+        if (_finished) return;
+
         var phase = Phase;
         int? active = phase switch
         {
@@ -343,6 +352,8 @@ public class NetworkServer
 
     private async Task SendPlayersAsync()
     {
+        if (_finished) return;
+
         List<Player> players;
 
         lock (_playersLock)
@@ -869,8 +880,41 @@ public class NetworkServer
        }
     }
     
+    private async Task FinishGameAsync()
+    {
+        _finished = true;
+        var standings = Scoring.Rank(_players);
+        foreach (var (client, player) in _playerConnections)
+        {
+            var message = new NetworkMessage<GameResult>
+            {
+                Type = "GameOver",
+                Data = new GameResult(_players.IndexOf(player), standings)
+            };
+            try
+            {
+                byte[] bytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(message) + "\n");
+                await client.GetStream().WriteAsync(bytes);
+                // Завершаем только отправку. Клиент прочитает итог и закроет свою сторону TCP.
+                client.Client.Shutdown(SocketShutdown.Send);
+            }
+            catch (Exception ex) when (ex is IOException or SocketException or InvalidOperationException)
+            {
+                Console.WriteLine($"Не удалось доставить итог игроку {player.Nickname}: {ex.Message}");
+                client.Close();
+            }
+        }
+    }
+
     private async Task NextRound()
     {
+        // Оба решения шерифа попадают сюда после последнего мешка. Новые карты уже не нужны.
+        if (_round >= GameResult.RoundLimit)
+        {
+            await FinishGameAsync();
+            return;
+        }
+
         _sheriffIndex++;
 
         if (_sheriffIndex >= _players.Count)

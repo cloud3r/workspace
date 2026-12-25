@@ -6,6 +6,7 @@
 
     <ScrollView>
         <VerticalStackLayout
+            x:Name="TableLayout"
             Padding="30"
             Spacing="15">
 

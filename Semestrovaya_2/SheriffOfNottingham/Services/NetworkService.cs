@@ -16,6 +16,7 @@ public class NetworkService
     public event Action<string>? ConnectionStatusChanged;
     public event Action? GameStarted;
     public event Action<GameState>? StateReceived;
+    public event Action<GameResult>? GameOverReceived;
     public event Action? ConnectionClosed;
     public event Action<bool>? RoleReceived;
     public event Action<List<Card>>? HandReceived;
@@ -110,6 +111,14 @@ public class NetworkService
                 NetworkMessage<JsonElement>? message =
                     JsonSerializer.Deserialize<NetworkMessage<JsonElement>>(json);
                 
+                // После итоговой таблицы ходов больше нет. Не ждём следующей раздачи.
+                if (message?.Type == "GameOver" && message.Data.Deserialize<GameResult>() is { } result)
+                {
+                    GameOverReceived?.Invoke(result);
+                    _client?.Close();
+                    return;
+                }
+
                 // Личные карты приходят отдельно. Здесь получаем общую картину хода и балансы.
                 if (message?.Type == "GameState" && message.Data.Deserialize<GameState>() is { } state)
                     StateReceived?.Invoke(state);
@@ -183,6 +192,10 @@ public class NetworkService
                         }
                 }
             }
+        }
+        catch (IOException) when (!reader.BaseStream.CanRead)
+        {
+            // При локальном отключении закрытый поток прерывает ожидающее чтение.
         }
         catch (Exception ex)
         {

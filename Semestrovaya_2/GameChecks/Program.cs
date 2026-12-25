@@ -76,3 +76,86 @@ clients[3].Disconnect();
 await WaitFor(() => states.Take(3).All(s => s!.Phase == GamePhase.Waiting
     && s.Players.Length == 3 && s.Players.All(p => p.Coins == 50)), "выход участника");
 Console.WriteLine("PASS: синхронизация четырёх клиентов, фазы, очередность и монеты.");
+
+// Возвращаем четвёртого участника. После прерванной партии все начинают заново.
+clients[3] = new NetworkService();
+clients[3].StateReceived += s => states[3] = s;
+clients[3].HandReceived += h => hands[3] = h;
+var results = new GameResult?[4];
+var finished = new int[4];
+for (int i = 0; i < clients.Length; i++)
+{
+    int seat = i;
+    clients[i].GameOverReceived += result =>
+    {
+        results[seat] = result;
+        Interlocked.Increment(ref finished[seat]);
+    };
+}
+await clients[3].ConnectAsync("127.0.0.1", server.Port, "Игрок 3", "p3@example.org");
+
+var goods = new int[4];
+var coins = Enumerable.Repeat(50, 4).ToArray();
+var rotations = new int[4];
+for (int round = 1; round <= GameResult.RoundLimit; round++)
+{
+    int sheriff = (round - 1) % 4;
+    rotations[sheriff]++;
+    int[] sellers = Enumerable.Range(0, 4).Where(i => i != sheriff).ToArray();
+    foreach (int seat in sellers)
+    {
+        await All(s => s.Round == round && s.Phase == GamePhase.Market && s.ActiveIndex == seat
+            && s.Players[sheriff].IsSheriff, $"раунд {round}, обмен игрока {seat}");
+        await clients[seat].SendMarketAsync(new());
+    }
+    await All(s => s.Phase == GamePhase.Packing, "упаковка");
+    var firstCards = sellers.ToDictionary(i => i, i => hands[i][0]);
+    await Task.WhenAll(sellers.Select(i => clients[i].SendBagAsync(new() { 0 },
+        firstCards[i].Name == "Сыр" ? "Хлеб" : "Сыр")));
+    await All(s => s.Phase == GamePhase.Inspection && s.ActiveIndex == sheriff, "проверка");
+
+    // Самостоятельно считаем ожидаемый результат. Последнее решение тоже влияет на него.
+    foreach (int seat in sellers)
+    {
+        var item = firstCards[seat];
+        if (seat == sellers[^1] && (round < GameResult.RoundLimit || !args.Contains("--skip-last")))
+        {
+            coins[seat] -= item.Penalty;
+            coins[sheriff] += item.Penalty;
+            await clients[sheriff].SendInspectAsync(seat);
+        }
+        else
+        {
+            goods[seat] += item.Value;
+            await clients[sheriff].SendSkipInspectAsync(seat);
+        }
+    }
+}
+await WaitFor(() => finished.All(n => n == 1), "итоги у каждого игрока");
+if (rotations.Any(n => n != 2) || states.Any(s => s!.Round != 8))
+    throw new Exception("Неверное число раундов");
+for (int i = 0; i < clients.Length; i++)
+{
+    var result = results[i]!;
+    if (result.YourIndex != i || !result.Standings.SequenceEqual(results[0]!.Standings)
+        || result.Standings.Length != 4 || !result.Standings[0].IsWinner)
+        throw new Exception("Результаты клиентов расходятся");
+    var score = result.Standings.Single(s => s.PlayerIndex == i);
+    if (score.Coins != coins[i] || score.GoodsValue != goods[i] || score.Total != goods[i] + coins[i])
+        throw new Exception("Ошибка в итоговой сумме");
+}
+Console.WriteLine("PASS: восемь раундов, последняя проверка, четыре одинаковых таблицы.");
+
+// Равные суммы: проверяем оба дополнительных критерия и разделённую победу.
+var sample = Enumerable.Range(0, 4).Select(i => new SheriffServer.Models.Player("Игрок", "")).ToArray();
+sample[1].Stall.Add(new SheriffServer.Models.Card("Сыр", 3, 2, false));
+sample[1].Coins -= 3;
+if (Scoring.Rank(sample).Single(s => s.IsWinner).PlayerIndex != 1) throw new Exception("Легальные товары");
+sample[2].Stall.AddRange(sample[1].Stall);
+sample[2].Stall.Add(new SheriffServer.Models.Card("Перец", 6, 4, true));
+sample[2].Coins -= 9;
+if (Scoring.Rank(sample).Single(s => s.IsWinner).PlayerIndex != 2) throw new Exception("Контрабанда");
+sample[3].Stall.AddRange(sample[2].Stall);
+sample[3].Coins -= 9;
+if (Scoring.Rank(sample).Count(s => s.IsWinner) != 2) throw new Exception("Общая победа");
+Console.WriteLine("PASS: разрешение равенства очков и общая победа.");
