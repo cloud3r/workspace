@@ -91,7 +91,10 @@ public partial class MainPage : ContentPage
         ArrangeCards();
     }
 
-    private async void OnConnectClicked(object sender, EventArgs e)
+    private async void OnConnectClicked(object sender, EventArgs e) => await ConnectToTableAsync();
+
+    // При повторной игре используем те же поля формы и заново проверяем сертификат сервера.
+    private async Task ConnectToTableAsync()
     {
         string nickname = NicknameEntry.Text?.Trim() ?? "";
         string email = EmailEntry.Text?.Trim() ?? "";

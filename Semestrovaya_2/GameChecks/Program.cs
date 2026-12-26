@@ -224,6 +224,26 @@ for (int i = 0; i < clients.Length; i++)
 }
 Console.WriteLine("PASS: восемь раундов, последняя проверка, четыре одинаковых таблицы.");
 
+// «Сыграть ещё раз» использует те же клиенты. Возвращаемся в обратном порядке,
+// чтобы проверить, что места и роли назначаются заново, а старые балансы не переносятся.
+Array.Clear(states);
+Array.Clear(hands);
+for (int seat = 0; seat < clients.Length; seat++)
+{
+    int i = clients.Length - 1 - seat;
+    await clients[i].ConnectAsync("127.0.0.1", server.Port, $"Игрок {i}", $"p{i}@example.org", server.Fingerprint);
+    await WaitFor(() => states[i]?.YourIndex == seat, "повторный вход за стол");
+    if (seat < 3 && (states[i]!.Phase != GamePhase.Waiting || states[i]!.Players.Length != seat + 1))
+        throw new Exception("За столом остались участники завершённой партии");
+}
+await All(s => s.Round == 1 && s.Phase == GamePhase.Market && s.ActiveIndex == 1
+    && s.Players[0].IsSheriff && s.Players[0].Nickname == "Игрок 3"
+    && s.Players.All(p => p.Coins == 50 && !p.HasSubmittedBag && !p.HasBeenInspected), "новая партия");
+if (hands.Any(h => h?.Count != 6)) throw new Exception("Не получена новая раздача");
+await clients[2].SendMarketAsync(new());
+await All(s => s.ActiveIndex == 2, "первый ход повторной партии");
+Console.WriteLine("PASS: повторная игра на том же сервере, новая раздача, роли и первый ход.");
+
 // Равные суммы: проверяем оба дополнительных критерия и разделённую победу.
 var sample = Enumerable.Range(0, 4).Select(i => new SheriffServer.Models.Player("Игрок", "")).ToArray();
 sample[1].Stall.Add(new SheriffServer.Models.Card("Сыр", 3, 2, false));

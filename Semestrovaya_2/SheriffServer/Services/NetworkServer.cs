@@ -23,7 +23,6 @@ public class NetworkServer
     private bool _bagsSentToSheriff;
     private readonly RoomLock _room = new();
     private int _round;
-    private bool _finished;
 
     // Для локальных проверок сервер может слушать только loopback на свободном порту.
     public NetworkServer(IPAddress address, int port, X509Certificate2 certificate)
@@ -103,7 +102,8 @@ public class NetworkServer
                         var (type, data) = GameProtocol.Parse(json, fromServer: false);
 
                         using var turn = await _room.EnterAsync();
-                        if (_finished) break;
+                        // После GameOver старый поток больше не участвует в работе стола.
+                        if (connectedPlayer != null && !_playerConnections.ContainsKey(client)) break;
 
                         if (type is not ("Join" or "Market" or "Bag" or "Inspect" or "SkipInspect"))
                             throw new ProtocolException("UnknownCommand", "Неизвестная команда.");
@@ -161,7 +161,7 @@ public class NetworkServer
                     {
                         // Пишем в TLS-поток по очереди с рассылками, только отправителю ошибки.
                         using var turn = await _room.EnterAsync();
-                        if (_finished) break;
+                        if (connectedPlayer != null && !_playerConnections.ContainsKey(client)) break;
                         await SendErrorAsync(client, ex.Error);
                         if (ex.Error.Code == "RoomFull")
                         {
@@ -225,6 +225,8 @@ public class NetworkServer
     private async Task RemovePlayerAsync(SslStream client, Player player)
     {
         using var departure = await _room.EnterAsync();
+        // Запоздалое закрытие старого соединения не должно сбрасывать новую партию.
+        if (!_playerConnections.ContainsKey(client)) return;
         if (_round > 0) ResetTable();
         lock (_playersLock)
         {
@@ -232,7 +234,6 @@ public class NetworkServer
             _players.Remove(player);
         }
         Console.WriteLine("Игрок отключился.");
-        if (_players.Count == 0) _finished = false;
         await SendPlayersAsync();
         await SendStateAsync();
     }
@@ -264,7 +265,7 @@ public class NetworkServer
 
     private async Task SendStateAsync()
     {
-        if (_finished) return;
+        if (_players.Count == 0) return;
 
         var phase = Phase;
         int? active = phase switch
@@ -314,7 +315,7 @@ public class NetworkServer
 
     private async Task SendPlayersAsync()
     {
-        if (_finished) return;
+        if (_players.Count == 0) return;
 
         List<Player> players;
 
@@ -690,7 +691,6 @@ public class NetworkServer
     
     private async Task FinishGameAsync()
     {
-        _finished = true;
         var standings = Scoring.Rank(_players);
         foreach (var (client, player) in _playerConnections)
         {
@@ -712,6 +712,15 @@ public class NetworkServer
                 client.Close();
             }
         }
+
+        // Итоги уже отправлены. Освобождаем все места в рамках последнего хода,
+        // чтобы первый желающий мог сразу вернуться, пока остальные смотрят результаты.
+        lock (_playersLock)
+        {
+            _playerConnections.Clear();
+            _players.Clear();
+        }
+        ResetTable();
     }
 
     private async Task NextRound()

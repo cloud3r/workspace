@@ -176,7 +176,13 @@
                 </Grid>
             </VerticalStackLayout>
             <Border x:Name="FinalPanel" Style="{StaticResource Paper}" MaximumWidthRequest="720" IsVisible="False">
-                <VerticalStackLayout x:Name="Results" Spacing="14"/>
+                <VerticalStackLayout Spacing="16">
+                    <VerticalStackLayout x:Name="Results" Spacing="14"/>
+                    <Button x:Name="PlayAgainButton" Text="Сыграть ещё раз" Style="{StaticResource Action}"
+                            HeightRequest="52" IsEnabled="False" Clicked="OnPlayAgainClicked"/>
+                    <Label Text="Новая партия начнётся, когда за столом соберутся четыре игрока."
+                           Style="{StaticResource Caption}" HorizontalTextAlignment="Center"/>
+                </VerticalStackLayout>
             </Border>
         </Grid>
     </ScrollView>

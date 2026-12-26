@@ -40,8 +40,12 @@ public partial class MainPage
         _networkService.GameOverReceived += result => OnUi(async () => await ShowResultsAsync(result));
         _networkService.ConnectionClosed += () => OnUi(() =>
         {
-            // Сервер закрывает соединение и после финала. В этом случае сохраняем результаты.
-            if (_resultsShown) return;
+            // Разрешаем новый вход только после закрытия TLS-соединения прошлой партии.
+            if (_resultsShown)
+            {
+                PlayAgainButton.IsEnabled = true;
+                return;
+            }
             ClearTable();
             ConnectionLayout.IsVisible = ConnectButton.IsEnabled = true;
             WaitingLayout.IsVisible = false;
@@ -52,6 +56,24 @@ public partial class MainPage
         });
     }
 
+    private async void OnPlayAgainClicked(object sender, EventArgs e)
+    {
+        if (!_resultsShown || !PlayAgainButton.IsEnabled) return;
+        PlayAgainButton.IsEnabled = false;
+        _resultsShown = false;
+        _lastState = null;
+        _joinError = null;
+        FinalPanel.IsVisible = false;
+        Results.Children.Clear();
+        ClearTable();
+
+        // Если сервер недоступен, в форме останутся введённые данные и причина ошибки.
+        WaitingLayout.IsVisible = false;
+        ConnectionLayout.IsVisible = true;
+        await PageScroll.ScrollToAsync(0, 0, false);
+        await ConnectToTableAsync();
+    }
+
     private void ClearTable()
     {
         ResetAnimations();
@@ -59,9 +81,13 @@ public partial class MainPage
         Stage.VerticalOptions = LayoutOptions.Center;
         Lobby.IsVisible = true;
         TableLayout.IsVisible = false;
+        _bagPending = false;
+        _hand.Clear();
         _bagRows.Clear();
         _discards.Clear();
         _selectedCardIndexes.Clear();
+        PlayersLayout.Children.Clear();
+        Seats.Children.Clear();
         HandLayout.Children.Clear();
         DiscardLayout.Children.Clear();
         BagsLayout.Children.Clear();
@@ -81,7 +107,6 @@ public partial class MainPage
             ConnectionLayout.IsVisible = false;
             WaitingLayout.IsVisible = true;
             WaitingLabel.Text = $"За столом {players.Length} из 4 игроков";
-            Seats.Children.Clear();
             for (int i = 0; i < 4; i++)
             {
                 string name = i < players.Length ? players[i].Nickname : "Свободное место";
