@@ -55,7 +55,7 @@ public partial class MainPage : ContentPage
             if (accepted) PackGoods();
             _bagPictures.Clear();
             SetBagControlsEnabled(!accepted);
-            if (!accepted) ShowBagError("Мешок не принят. Проверьте карты и товар.");
+            if (!accepted && !ActionError.IsVisible) ShowBagError("Мешок не принят. Проверьте карты и товар.");
         });
         _networkService.BagsReceived += bags => OnUi(() => ShowBags(bags));
         _networkService.InspectResultReceived += cards => OnUi(() =>
@@ -150,6 +150,7 @@ public partial class MainPage : ContentPage
         _bagPending = true;
         // Ответ сервера заменит руку до события BagResultReceived. Запоминаем картинки заранее.
         _bagPictures = _selectedCardIndexes.Select(index => Picture(_hand[index])).ToList();
+        ActionError.IsVisible = false;
         BagStatusLabel.IsVisible = false;
         try
         {

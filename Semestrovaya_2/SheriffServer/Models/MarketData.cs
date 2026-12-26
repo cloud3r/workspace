@@ -2,5 +2,5 @@
 
 public class MarketData
 {
-    public List<int> CardIndexes { get; set; } = new();
+    public required List<int> CardIndexes { get; init; }
 }

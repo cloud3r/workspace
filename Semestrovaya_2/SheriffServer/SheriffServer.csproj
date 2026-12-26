@@ -10,6 +10,7 @@
     <ItemGroup>
         <Compile Include="..\Shared\GameState.cs" Link="Models\GameState.cs" />
         <Compile Include="..\Shared\GameTls.cs" Link="Protocol\GameTls.cs" />
+        <Compile Include="..\Shared\GameProtocol.cs" Link="Protocol\GameProtocol.cs" />
     </ItemGroup>
 
 </Project>

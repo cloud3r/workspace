@@ -82,7 +82,7 @@
                             </VerticalStackLayout>
                             <VerticalStackLayout Spacing="4">
                                 <Label Text="Электронная почта" Style="{StaticResource Caption}"/>
-                                <Entry x:Name="EmailEntry" Placeholder="player@example.com" Keyboard="Email" ReturnType="Next"/>
+                                <Entry x:Name="EmailEntry" Placeholder="player@example.com" Keyboard="Email" ReturnType="Next" MaxLength="254"/>
                             </VerticalStackLayout>
                             <Grid ColumnDefinitions="*,100" ColumnSpacing="12" RowDefinitions="Auto,Auto" RowSpacing="4">
                                 <Label Text="Адрес сервера" Style="{StaticResource Caption}"/>
@@ -100,6 +100,7 @@
                         <VerticalStackLayout x:Name="WaitingLayout" Spacing="18" IsVisible="False">
                             <Label Text="Сбор игроков" Style="{StaticResource TitleStyle}"/>
                             <Label x:Name="WaitingLabel"/>
+                            <Label x:Name="WaitingError" TextColor="#903826" IsVisible="False"/>
                             <VerticalStackLayout x:Name="Seats" Spacing="8"/>
                             <Label Text="Когда за столом займут все четыре места, начнётся раздача." Style="{StaticResource Caption}"/>
                             <Button Text="Покинуть стол" Style="{StaticResource Quiet}" Clicked="OnLeaveClicked"/>
@@ -125,6 +126,7 @@
                     <Border x:Name="PlayPanel" Style="{StaticResource Paper}">
                         <VerticalStackLayout Spacing="14">
                             <Label x:Name="TurnLabel" FontFamily="OpenSansSemibold" FontSize="17"/>
+                            <Label x:Name="ActionError" TextColor="#903826" IsVisible="False"/>
                             <VerticalStackLayout x:Name="InspectionPanel" IsVisible="False" Spacing="10">
                                 <VerticalStackLayout x:Name="BagsLayout" Spacing="8"/>
                             </VerticalStackLayout>

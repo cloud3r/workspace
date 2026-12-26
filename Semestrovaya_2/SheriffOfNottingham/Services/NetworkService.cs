@@ -1,5 +1,4 @@
 ﻿using System.Net.Sockets;
-using System.Text;
 using System.Net;
 using System.Net.Security;
 using System.Security.Authentication;
@@ -17,6 +16,7 @@ public class NetworkService
     private SslStream? _stream;
     private readonly SemaphoreSlim _sendLock = new(1, 1);
 
+    public event Action<ProtocolError>? ErrorReceived;
     public event Action<List<PlayerInfo>>? PlayersReceived;
     public event Action<string>? ConnectionStatusChanged;
     public event Action? GameStarted;
@@ -112,7 +112,7 @@ public class NetworkService
         await _sendLock.WaitAsync();
         try
         {
-            await stream.WriteAsync(Encoding.UTF8.GetBytes(message + "\n"));
+            await stream.WriteAsync(GameProtocol.Encode(message));
         }
         finally
         {
@@ -151,105 +151,32 @@ public class NetworkService
     
     private async Task ReceiveMessagesAsync(TcpClient socket, SslStream stream)
     {
-        using var reader = new StreamReader(stream, Encoding.UTF8, leaveOpen: true);
+        var reader = new MessageReader(stream);
         try
         {
             while (true)
             {
-                string? json = await reader.ReadLineAsync();
-
-                if (json == null)
-                    break;
-
-                NetworkMessage<JsonElement>? message =
-                    JsonSerializer.Deserialize<NetworkMessage<JsonElement>>(json);
-                
-                // После итоговой таблицы ходов больше нет. Не ждём следующей раздачи.
-                if (message?.Type == "GameOver" && message.Data.Deserialize<GameResult>() is { } result)
+                try
                 {
-                    GameOverReceived?.Invoke(result);
-                    // Дожидаемся close_notify сервера, иначе непрочитанные данные вызовут сброс TCP.
-                    using var timeout = new CancellationTokenSource(GameTls.Timeout);
-                    await reader.ReadLineAsync(timeout.Token);
-                    await stream.ShutdownAsync();
-                    return;
+                    string? json = await reader.ReadAsync();
+                    if (json == null) break;
+                    if (!ProcessMessage(json)) continue;
+                }
+                catch (ProtocolException ex)
+                {
+                    // Некорректный ответ пропускаем, не отправляя встречную ошибку серверу.
+                    ErrorReceived?.Invoke(ex.Error);
+                    continue;
                 }
 
-                // Личные карты приходят отдельно. Здесь получаем общую картину хода и балансы.
-                if (message?.Type == "GameState" && message.Data.Deserialize<GameState>() is { } state)
-                    StateReceived?.Invoke(state);
-
-                if (message?.Type == "Start")
-                {
-                    GameStarted?.Invoke();
-                }
-
-                if (message?.Type == "Role" &&
-                    message.Data.ValueKind is JsonValueKind.True or JsonValueKind.False)
-                {
-                    RoleReceived?.Invoke(message.Data.GetBoolean());
-                }
-
-                if (message?.Type == "Players")
-                {
-                    List<PlayerInfo>? players =
-                        JsonSerializer.Deserialize<List<PlayerInfo>>(message.Data.GetRawText());
-
-                    if (players != null)
-                        PlayersReceived?.Invoke(players);
-                }
-
-                if (message?.Type == "Hand")
-                {
-                    List<Card>? cards =
-                        JsonSerializer.Deserialize<List<Card>>(message.Data.GetRawText());
-
-                    if (cards != null)
-                        HandReceived?.Invoke(cards);
-                }
-                
-                if (message?.Type == "Discard" && message.Data.ValueKind == JsonValueKind.Array)
-                {
-                    List<Card>? cards = message.Data.Deserialize<List<Card>>();
-
-                    if (cards != null)
-                        DiscardReceived?.Invoke(cards);
-                }
-
-                // BagResult предназначен только отправителю. Шериф получает отдельный список Bags.
-                if (message?.Type == "BagResult")
-                {
-                    if (message.Data.ValueKind == JsonValueKind.Array)
-                    {
-                        var remainingCards = message.Data.Deserialize<List<Card>>();
-                        if (remainingCards != null)
-                            HandReceived?.Invoke(remainingCards);
-                    }
-
-                    BagResultReceived?.Invoke(message.Data.ValueKind == JsonValueKind.Array);
-                }
-
-                if (message?.Type == "Bags")
-                {
-                    List<BagInfo>? bags = message.Data.Deserialize<List<BagInfo>>();
-                    if (bags != null)
-                    {
-                        BagsReceived?.Invoke(bags);
-                    }
-                }
-
-                if (message?.Type == "InspectResult")
-                {
-                    List<Card>? cards = message.Data.Deserialize<List<Card>>();
-
-                        if (cards != null)
-                        {
-                            InspectResultReceived?.Invoke(cards);
-                        }
-                }
+                // После GameOver ждём close_notify, чтобы не сбросить TCP с непрочитанными данными.
+                using var timeout = new CancellationTokenSource(GameTls.Timeout);
+                await reader.ReadAsync(timeout.Token);
+                await stream.ShutdownAsync();
+                return;
             }
         }
-        catch (IOException) when (!reader.BaseStream.CanRead)
+        catch (IOException) when (!stream.CanRead)
         {
             // При локальном отключении закрытый поток прерывает ожидающее чтение.
         }
@@ -270,6 +197,95 @@ public class NetworkService
         }
     }
     
+    // Возвращаем true только после корректной итоговой таблицы.
+    internal bool ProcessMessage(string json)
+    {
+        var (type, data) = GameProtocol.Parse(json, fromServer: true);
+        switch (type)
+        {
+            case "Error":
+                var error = GameProtocol.Read<ProtocolError>(data);
+                if (string.IsNullOrWhiteSpace(error.Code) || string.IsNullOrWhiteSpace(error.Message))
+                    throw InvalidResponse();
+                ErrorReceived?.Invoke(error);
+                break;
+            case "Players":
+                var players = GameProtocol.Read<List<PlayerInfo>>(data);
+                if (players.Count is < 1 or > 4 || players.Any(p => p == null || string.IsNullOrWhiteSpace(p.Nickname)))
+                    throw InvalidResponse();
+                PlayersReceived?.Invoke(players);
+                break;
+            case "Start":
+                if (data.ValueKind != JsonValueKind.Null) throw InvalidResponse();
+                GameStarted?.Invoke();
+                break;
+            case "Role":
+                bool isSheriff = GameProtocol.Read<bool>(data);
+                RoleReceived?.Invoke(isSheriff);
+                break;
+            case "Hand":
+            case "Discard":
+            case "InspectResult":
+                // Проверяем ответ даже без подписчиков на конкретное событие.
+                var cards = ReadCards(data);
+                if (type == "Hand") HandReceived?.Invoke(cards);
+                else if (type == "Discard") DiscardReceived?.Invoke(cards);
+                else InspectResultReceived?.Invoke(cards);
+                break;
+            case "BagResult":
+                // При отказе сохраняем текущую руку и выбор торговца.
+                var remaining = data.ValueKind == JsonValueKind.Null ? null : ReadCards(data);
+                if (remaining != null) HandReceived?.Invoke(remaining);
+                BagResultReceived?.Invoke(remaining != null);
+                break;
+            case "Bags":
+                var bags = GameProtocol.Read<List<BagInfo>>(data);
+                if (bags.Count != 3 || bags.Any(b => b == null || b.PlayerIndex is < 0 or > 3 ||
+                    b.AnnouncedCount is < 1 or > 5 || string.IsNullOrWhiteSpace(b.Nickname) ||
+                    string.IsNullOrWhiteSpace(b.AnnouncedProduct)) ||
+                    bags.Select(b => b.PlayerIndex).Distinct().Count() != 3)
+                    throw InvalidResponse();
+                BagsReceived?.Invoke(bags);
+                break;
+            case "GameState":
+                var state = GameProtocol.Read<GameState>(data);
+                // Индексы используются интерфейсом напрямую. Проверяем их до вызова обработчиков.
+                int count = state.Players.Length;
+                if (count is < 1 or > 4 || state.YourIndex < 0 || state.YourIndex >= count ||
+                    state.Players.Any(p => p == null || string.IsNullOrWhiteSpace(p.Nickname)) ||
+                    !Enum.IsDefined(state.Phase) || state.ActiveIndex < 0 || state.ActiveIndex >= count ||
+                    state.ActiveIndex.HasValue != (state.Phase is GamePhase.Market or GamePhase.Inspection) ||
+                    (state.Phase == GamePhase.Waiting ? state.Round != 0 :
+                        count != 4 || state.Round is < 1 or > GameResult.RoundLimit))
+                    throw InvalidResponse();
+                StateReceived?.Invoke(state);
+                break;
+            case "GameOver":
+                var result = GameProtocol.Read<GameResult>(data);
+                if (result.YourIndex is < 0 or > 3 || result.Standings.Length != 4 ||
+                    result.Standings.Any(s => s == null || s.PlayerIndex is < 0 or > 3 || string.IsNullOrWhiteSpace(s.Nickname)) ||
+                    result.Standings.Select(s => s.PlayerIndex).Distinct().Count() != 4 ||
+                    !result.Standings.Any(s => s.IsWinner))
+                    throw InvalidResponse();
+                GameOverReceived?.Invoke(result);
+                return true;
+            default:
+                throw InvalidResponse();
+        }
+        return false;
+    }
+
+    private static List<Card> ReadCards(JsonElement data)
+    {
+        var cards = GameProtocol.Read<List<Card>>(data);
+        if (cards.Count is < 1 or > 6 || cards.Any(c => c == null || string.IsNullOrWhiteSpace(c.Name)))
+            throw InvalidResponse();
+        return cards;
+    }
+
+    private static ProtocolException InvalidResponse() =>
+        new("InvalidResponse", "Получены некорректные данные от сервера.");
+
     public async Task SendMarketAsync(List<int> cardIndexes)
     {
         MarketData marketData = new MarketData

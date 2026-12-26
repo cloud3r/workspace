@@ -2,6 +2,6 @@
 
 public class JoinData
 {
-    public string Nickname { get; set; } = "";
-    public string Email { get; set; } = "";
+    public required string Nickname { get; init; }
+    public required string Email { get; init; }
 }

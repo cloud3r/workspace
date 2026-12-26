@@ -2,7 +2,7 @@
 
 public class BagData
 {
-    public List<int> CardIndexes { get; set; } = new();
-    public int AnnouncedCount { get; set; }
-    public string AnnouncedProduct {get; set;}
+    public required List<int> CardIndexes { get; init; }
+    public required int AnnouncedCount { get; init; }
+    public required string AnnouncedProduct { get; init; }
 }

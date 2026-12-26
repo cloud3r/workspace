@@ -4,7 +4,6 @@ using System.Net.Security;
 using System.Security.Authentication;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
-using System.Text;
 using System.Text.Json;
 using SheriffServer.Models;
 using Sheriff.Protocol;
@@ -91,185 +90,85 @@ public class NetworkServer
                 return;
             }
 
-            using var reader = new StreamReader(client, Encoding.UTF8, leaveOpen: true);
-
+            var reader = new MessageReader(client);
             try
             {
                 while (true)
                 {
-                    string? message = await reader.ReadLineAsync();
-
-                    if (message == null)
-                        break;
-
-                    using JsonDocument document = JsonDocument.Parse(message);
-
-                    string? type = document.RootElement
-                        .GetProperty("type")
-                        .GetString();
-
-                    // Ждём данные вне очереди, чтобы медленный игрок не останавливал остальных.
-                    using var turn = await _room.EnterAsync();
-                    // После последнего решения шерифа команды старой партии больше не принимаются.
-                    if (_finished) break;
-
-                    if (type == "Join" && connectedPlayer != null)
-                        continue;
-
-                    if (type != "Join" && !CanAct(connectedPlayer, type))
+                    try
                     {
-                        if (type == "Bag")
-                            await SendBagResultAsync(client);
-                        continue;
-                    }
+                        // Сетевое чтение не занимает очередь ходов. До проверки данных игру не меняем.
+                        var json = await reader.ReadAsync();
+                        if (json == null) break;
+                        var (type, data) = GameProtocol.Parse(json, fromServer: false);
 
-                    if (type == "Join")
-                    {
-                        NetworkMessage<JoinData>? networkMessage =
-                            JsonSerializer.Deserialize<NetworkMessage<JoinData>>(
-                                message,
-                                new JsonSerializerOptions
-                                {
-                                    PropertyNameCaseInsensitive = true
-                                });
+                        using var turn = await _room.EnterAsync();
+                        if (_finished) break;
 
-                        if (networkMessage?.Data == null)
-                            continue;
-
-                        Player player = new Player(
-                            networkMessage.Data.Nickname,
-                            networkMessage.Data.Email);
-
-                        lock (_playersLock)
+                        if (type is not ("Join" or "Market" or "Bag" or "Inspect" or "SkipInspect"))
+                            throw new ProtocolException("UnknownCommand", "Неизвестная команда.");
+                        if (data.ValueKind != JsonValueKind.Object)
+                            throw new ProtocolException("InvalidData", "Параметры команды должны быть объектом.", type);
+                        if (type == "Join")
                         {
+                            if (connectedPlayer != null)
+                                throw new ProtocolException("AlreadyJoined", "Вы уже за столом.", type);
+                            var join = GameProtocol.Read<JoinData>(data, type);
+                            string name = join.Nickname.Trim();
+                            string email = join.Email.Trim();
+                            if (name.Length is < 1 or > 32 || email.Length is < 1 or > 254 ||
+                                name.Any(char.IsControl) || email.Any(char.IsControl))
+                                throw new ProtocolException("InvalidData", "Проверьте имя (до 32 символов) и почту (до 254 символов).", type);
                             if (_players.Count >= 4)
+                                throw new ProtocolException("RoomFull", "За столом уже четыре игрока.", type);
+
+                            connectedPlayer = new Player(name, email);
+                            await JoinAsync(client, connectedPlayer);
+                        }
+                        else
+                        {
+                            if (connectedPlayer == null)
+                                throw new ProtocolException("NotJoined", "Сначала присоединитесь к игре.", type);
+                            if (!CanAct(connectedPlayer, type))
+                                throw new ProtocolException("ActionNotAllowed", "Сейчас это действие недоступно.", type);
+
+                            switch (type)
                             {
-                                Console.WriteLine("Комната уже заполнена!");
-                                client.Close();
-                                break;
+                                case "Market":
+                                    await HandleMarketAsync(client, connectedPlayer, GameProtocol.Read<MarketData>(data, type));
+                                    break;
+                                case "Bag":
+                                    await HandleBagAsync(client, connectedPlayer, GameProtocol.Read<BagData>(data, type));
+                                    break;
+                                case "Inspect":
+                                case "SkipInspect":
+                                    var decision = GameProtocol.Read<InspectData>(data, type);
+                                    if (decision.PlayerIndex < 0 || decision.PlayerIndex >= _players.Count)
+                                        throw new ProtocolException("InvalidData", "Такого места за столом нет.", type);
+                                    var seller = _players[decision.PlayerIndex];
+                                    if (seller.IsSheriff || seller.HasBeenInspected)
+                                        throw new ProtocolException("ActionNotAllowed", "Выберите ещё не проверенного торговца.", type);
+                                    if (type == "Inspect")
+                                        await HandleInspectAsync(client, connectedPlayer, seller);
+                                    else
+                                        await HandleSkipInspectAsync(seller);
+                                    break;
                             }
-
-                            _players.Add(player);
-                            _playerConnections[client] = player;
-                            connectedPlayer = player;
                         }
-
-                        Console.WriteLine($"Игрок зарегистрирован: {player.Nickname}");
-
-                        await SendPlayersAsync();
-
-                        int playerCount;
-
-                        lock (_playersLock)
-                        {
-                            playerCount = _players.Count;
-                        }
-
-                        Console.WriteLine($"Игроков в комнате: {playerCount}/4");
-
-                        if (playerCount == 4)
-                        {
-                            Console.WriteLine("Все игроки подключились! Начинаем игру.");
-
-                            lock (_playersLock)
-                            {
-                                foreach (Player currentPlayer in _players)
-                                {
-                                    for (int i = 0; i < 6; i++)
-                                    {
-                                        Card? card = _deck.DrawCard();
-
-                                        if (card != null)
-                                            currentPlayer.Hand.Add(card);
-                                    }
-
-                                    Console.WriteLine(
-                                        $"{currentPlayer.Nickname} получил {currentPlayer.Hand.Count} карт.");
-                                }
-                            }
-
-                            List<KeyValuePair<SslStream, Player>> connections;
-
-                            lock (_playersLock)
-                            {
-                                connections = _playerConnections.ToList();
-                            }
-
-                            foreach (var connection in connections)
-                            {
-                                await SendHandAsync(connection.Key, connection.Value);
-                            }
-
-                            await SendStartAsync();
-                            StartMarket();
-                            await SendRolesAsync();
-                        }
+                        await SendStateAsync();
                     }
-                    else if (type == "Market")
+                    catch (ProtocolException ex)
                     {
-                        NetworkMessage<MarketData>? marketMessage =
-                            JsonSerializer.Deserialize<NetworkMessage<MarketData>>(
-                                message,
-                                new JsonSerializerOptions
-                                {
-                                    PropertyNameCaseInsensitive = true
-                                });
-
-                        if (marketMessage?.Data != null)
+                        // Пишем в TLS-поток по очереди с рассылками, только отправителю ошибки.
+                        using var turn = await _room.EnterAsync();
+                        if (_finished) break;
+                        await SendErrorAsync(client, ex.Error);
+                        if (ex.Error.Code == "RoomFull")
                         {
-                            await HandleMarketAsync(client, marketMessage.Data);
+                            await client.ShutdownAsync();
+                            break;
                         }
                     }
-                    
-                    else if (type == "Bag")
-                    {
-                        NetworkMessage<BagData>? bagMessage = 
-                            JsonSerializer.Deserialize<NetworkMessage<BagData>>(
-                            message,
-                            new JsonSerializerOptions
-                            {
-                                PropertyNameCaseInsensitive = true
-                            });
-                        
-                        if (bagMessage?.Data != null)
-                        {
-                            await HandleBagAsync(client, bagMessage.Data);
-                        }
-                    }
-                    
-                    else if (type == "Inspect")
-                    {
-                        NetworkMessage<InspectData>? inspectMessage =
-                            JsonSerializer.Deserialize<NetworkMessage<InspectData>>(
-                                message,
-                                new JsonSerializerOptions
-                                {
-                                    PropertyNameCaseInsensitive = true
-                                });
-
-                        if (inspectMessage?.Data != null)
-                        {
-                            await HandleInspectAsync(client, inspectMessage.Data);
-                        }
-                    }
-                    else if (type == "SkipInspect")
-                    {
-                        NetworkMessage<InspectData>? skipInspectMessage =
-                            JsonSerializer.Deserialize<NetworkMessage<InspectData>>(
-                                message,
-                                new JsonSerializerOptions
-                                {
-                                    PropertyNameCaseInsensitive = true
-                                });
-
-                        if (skipInspectMessage?.Data != null)
-                        {
-                            await HandleSkipInspectAsync(client, skipInspectMessage.Data);
-                        }
-                    }
-
-                    // Рассылаем уже согласованное состояние после всех изменений текущего хода.
-                    await SendStateAsync();
                 }
             }
             catch (IOException) when (connectedPlayer == null)
@@ -288,6 +187,39 @@ public class NetworkServer
                     await RemovePlayerAsync(client, connectedPlayer);
             }
         }
+    }
+
+    private static async Task SendErrorAsync(SslStream client, ProtocolError error)
+    {
+        var message = new NetworkMessage<ProtocolError> { Type = "Error", Data = error };
+        await client.WriteAsync(GameProtocol.Encode(JsonSerializer.Serialize(message)));
+        // Сохраняем подтверждение отказа для клиентов, ожидающих ответ на отправку мешка.
+        if (error.Command == "Bag") await SendBagResultAsync(client);
+    }
+
+    private async Task JoinAsync(SslStream client, Player player)
+    {
+        lock (_playersLock)
+        {
+            _players.Add(player);
+            _playerConnections[client] = player;
+        }
+        await SendPlayersAsync();
+        Console.WriteLine($"Игроков в комнате: {_players.Count}/4");
+        if (_players.Count != 4) return;
+
+        // Все четыре места заняты. Раздачу и назначение ролей завершаем до следующего хода.
+        foreach (var current in _players)
+        {
+            for (int i = 0; i < 6; i++)
+            {
+                if (_deck.DrawCard() is { } card) current.Hand.Add(card);
+            }
+        }
+        await SendHandsAsync();
+        await SendStartAsync();
+        StartMarket();
+        await SendRolesAsync();
     }
 
     private async Task RemovePlayerAsync(SslStream client, Player player)
@@ -351,7 +283,7 @@ public class NetworkServer
                 Type = "GameState",
                 Data = new GameState(_round, phase, _players.IndexOf(player), active, players)
             };
-            byte[] bytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(message) + "\n");
+            byte[] bytes = GameProtocol.Encode(JsonSerializer.Serialize(message));
             try
             {
                 await client.WriteAsync(bytes);
@@ -399,7 +331,7 @@ public class NetworkServer
 
         string json = JsonSerializer.Serialize(message);
 
-        byte[] bytes = Encoding.UTF8.GetBytes(json + "\n");
+        byte[] bytes = GameProtocol.Encode(json);
 
         List<SslStream> clients;
 
@@ -431,7 +363,7 @@ public class NetworkServer
 
         string json = JsonSerializer.Serialize(message);
 
-        byte[] bytes = Encoding.UTF8.GetBytes(json + "\n");
+        byte[] bytes = GameProtocol.Encode(json);
 
         List<SslStream> clients;
 
@@ -471,7 +403,7 @@ public class NetworkServer
                 Data = isSheriff
             };
 
-            byte[] bytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(message) + "\n");
+            byte[] bytes = GameProtocol.Encode(JsonSerializer.Serialize(message));
             try
             {
                 await client.WriteAsync(bytes);
@@ -493,54 +425,26 @@ public class NetworkServer
 
         string json = JsonSerializer.Serialize(message);
 
-        byte[] bytes = Encoding.UTF8.GetBytes(json + "\n");
+        byte[] bytes = GameProtocol.Encode(json);
 
         await client.WriteAsync(bytes);
     }
 
-    private async Task HandleMarketAsync(SslStream client, MarketData data)
+    // Проверка общая для обмена и упаковки. Не удаляем карты до проверки всего списка.
+    private static List<int> CheckCards(Player player, List<int> indexes, string command)
     {
-        Player? player;
-        
-        lock (_playersLock)
-        {
-            if (!_playerConnections.TryGetValue(client, out player))
-                return;
-        }
+        if (indexes.Count > 5 || (command == "Bag" && indexes.Count == 0) ||
+            indexes.Any(i => i < 0 || i >= player.Hand.Count) ||
+            indexes.Distinct().Count() != indexes.Count)
+            throw new ProtocolException("InvalidData", "Проверьте количество и позиции выбранных карт.", command);
 
-        // После упаковки торговец уже не может обменивать оставшиеся карты в этом раунде.
-        if (player.HasSubmittedBag || player.IsSheriff)
-            return;
+        // Удаляем карты с конца руки, чтобы индексы остальных не смещались.
+        return indexes.OrderByDescending(i => i).ToList();
+    }
 
-        // Торговец может сразу упаковать карты, пропустив обмен. Не задерживаем очередь на нём.
-        lock (_playersLock)
-        {
-            if (_players.Count != 4)
-                return;
-
-            while (_players[_currentMarketPlayerIndex].HasSubmittedBag)
-                NextPlayerMarket();
-        }
-
-        if (player.HasMarketed || _players[_currentMarketPlayerIndex] != player)
-        {
-            return;
-        }
-
-        List<int> indexes = data.CardIndexes
-            .Distinct()
-            .OrderByDescending(index => index)
-            .ToList();
-
-        if (indexes.Count > 5)
-            return;
-
-        foreach (int index in indexes)
-        {
-            if (index < 0 || index >= player.Hand.Count)
-                return;
-        }
-        
+    private async Task HandleMarketAsync(SslStream client, Player player, MarketData data)
+    {
+        var indexes = CheckCards(player, data.CardIndexes, "Market");
         int handSize = player.Hand.Count;
         
         List<Card> discardedCards = indexes
@@ -580,7 +484,7 @@ public class NetworkServer
     }
 
     // Только торговец получает свою оставшуюся руку. При отказе возвращаем null и сохраняем выбор.
-    private async Task SendBagResultAsync(SslStream client, Player? player = null)
+    private static async Task SendBagResultAsync(SslStream client, Player? player = null)
     {
         var message = new NetworkMessage<List<Card?>>
         {
@@ -588,66 +492,18 @@ public class NetworkServer
             Data = player?.Hand
         };
 
-        byte[] bytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(message) + "\n");
+        byte[] bytes = GameProtocol.Encode(JsonSerializer.Serialize(message));
         await client.WriteAsync(bytes);
     }
 
-    private async Task HandleBagAsync(SslStream client, BagData data)
+    private async Task HandleBagAsync(SslStream client, Player player, BagData data)
     {
-        Player? player;
-        
-        lock (_playersLock)
-        {
-            if (!_playerConnections.TryGetValue(client, out player))
-                return;
-        }
-
-        // Объявлять разрешено только легальный товар. Содержимое мешка может отличаться.
+        var indexes = CheckCards(player, data.CardIndexes, "Bag");
+        // Сам товар может отличаться от объявления, количество всегда должно совпадать.
         if (data.AnnouncedProduct is not ("Яблоко" or "Сыр" or "Хлеб" or "Курица")
-            || data.CardIndexes == null)
-        {
-            await SendBagResultAsync(client);
-            return;
-        }
+            || indexes.Count != data.AnnouncedCount)
+            throw new ProtocolException("InvalidData", "Проверьте объявленный товар и число карт.", "Bag");
 
-        if (player.IsSheriff == true || player.HasSubmittedBag == true)
-        {
-            await SendBagResultAsync(client);
-            return;
-        }
-
-        if (data.CardIndexes.Count < 1 || data.CardIndexes.Count > 5)
-        {
-            await SendBagResultAsync(client);
-            return;
-        }
-
-        if (data.CardIndexes.Count != data.AnnouncedCount)
-        {
-            await SendBagResultAsync(client);
-            return;
-        }
-        
-        // Удаляем карты с конца руки, чтобы позиции остальных выбранных карт не смещались.
-        List<int> indexes = data.CardIndexes
-            .OrderByDescending(index => index)
-            .ToList();
-        
-        foreach (int index in indexes)
-        {
-            if (index < 0 || index >= player.Hand.Count)
-            {
-                await SendBagResultAsync(client);
-                return;
-            }
-        }
-
-        if (indexes.Count() != indexes.Distinct().Count())
-        {
-            await SendBagResultAsync(client);
-            return;
-        }
-        
         List<Card> bagCards = indexes.Select(index => player.Hand[index]).ToList();
         
         player.Bag.Cards.AddRange(bagCards);
@@ -714,7 +570,7 @@ public class NetworkServer
                 };
                 
                 string jsonMessage = JsonSerializer.Serialize(message);
-                byte[] jsonBytes = Encoding.UTF8.GetBytes(jsonMessage+"\n");
+                byte[] jsonBytes = GameProtocol.Encode(jsonMessage);
                 await sheriffClient.WriteAsync(jsonBytes, 0, jsonBytes.Length);
             }
         }
@@ -744,7 +600,7 @@ public class NetworkServer
 
             try
             {
-                byte[] data = Encoding.UTF8.GetBytes(json + "\n");
+                byte[] data = GameProtocol.Encode(json);
 
                 await client.WriteAsync(data);
             }
@@ -752,37 +608,8 @@ public class NetworkServer
         }
     }
     
-    private async Task HandleInspectAsync(SslStream client, InspectData inspectMessageData)
+    private async Task HandleInspectAsync(SslStream client, Player sheriff, Player seller)
     {
-        Player? sheriff;
-
-        lock (_playersLock)
-        {
-            _playerConnections.TryGetValue(client, out sheriff);
-        }
-
-        if (sheriff == null || !sheriff.IsSheriff)
-        {
-            return;
-        }
-        
-        if (inspectMessageData.PlayerIndex < 0 || inspectMessageData.PlayerIndex >= _players.Count)
-        {
-            return;
-        }
-        
-        Player seller = _players[inspectMessageData.PlayerIndex];
-
-        if (seller.IsSheriff)
-        {
-            return;
-        }
-
-        if (seller.HasBeenInspected)
-        {
-            return;
-        }
-        
         List<Card> bagsCards = seller.Bag.Cards.ToList();
 
         bool hasDifferentProduct = seller.Bag.Cards.Any(s => s.Name != seller.Bag.AnnouncedProduct);
@@ -817,61 +644,18 @@ public class NetworkServer
         
         seller.HasBeenInspected = true;
         
-        SslStream? sheriffClient = null;
+        // Увидеть вскрытые карты может только шериф, отправивший команду.
+        var result = new NetworkMessage<List<Card>> { Type = "InspectResult", Data = bagsCards };
+        await client.WriteAsync(GameProtocol.Encode(JsonSerializer.Serialize(result)));
 
-        foreach (var player in _playerConnections)
-        {
-            if (player.Value.IsSheriff == true)
-            {
-                sheriffClient = player.Key;
-                break;
-            }
-        }
-
-        if (sheriffClient != null)
-        {
-            NetworkMessage<List<Card>> msg = new NetworkMessage<List<Card>>
-            {
-                Type = "InspectResult",
-                Data = bagsCards
-            };
-            
-            string jsonMessage = JsonSerializer.Serialize(msg);
-            byte[] jsonBytes = Encoding.UTF8.GetBytes(jsonMessage + "\n");
-            await sheriffClient.WriteAsync(jsonBytes, 0, jsonBytes.Length);
-        }  
-        
         if (AllBagsProcessed())
         {
             await NextRound();
         }
     }
 
-    private async Task HandleSkipInspectAsync(SslStream client, InspectData inspectMessageData)
+    private async Task HandleSkipInspectAsync(Player seller)
     {
-        Player? sheriff;
-        lock (_playersLock)
-        {
-            _playerConnections.TryGetValue(client, out sheriff);
-        }
-
-        if (sheriff == null || !sheriff.IsSheriff)
-        {
-            return;
-        }
-
-        if (inspectMessageData.PlayerIndex < 0 || inspectMessageData.PlayerIndex >= _players.Count)
-        {
-            return;
-        }
-        
-        Player seller = _players[inspectMessageData.PlayerIndex];
-
-        if (seller.IsSheriff || seller.HasBeenInspected)
-        {
-            return;
-        }
-        
         seller.Stall.AddRange(seller.Bag.Cards);
         seller.Bag.Cards.Clear();
         seller.HasBeenInspected = true;
@@ -917,7 +701,7 @@ public class NetworkServer
             };
             try
             {
-                byte[] bytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(message) + "\n");
+                byte[] bytes = GameProtocol.Encode(JsonSerializer.Serialize(message));
                 await client.WriteAsync(bytes);
                 // После итогов передаём TLS-уведомление о завершении потока.
                 await client.ShutdownAsync();

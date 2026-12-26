@@ -2,5 +2,6 @@
 
 public class InspectData
 {
-    public int PlayerIndex { get; set; }
+    // Без обязательного поля пропущенный индекс превратился бы в выбор игрока № 1.
+    public required int PlayerIndex { get; init; }
 }

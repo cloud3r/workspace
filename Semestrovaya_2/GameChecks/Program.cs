@@ -41,6 +41,7 @@ await probe.ConnectAsync("127.0.0.1", server.Port, "Проверка", "test@exa
 if (status?.Contains("Не удалось установить TLS") != true)
     throw new Exception("Клиент принял неверный отпечаток");
 Console.WriteLine("PASS: открытый Join и неверный отпечаток отклонены.");
+await ProtocolChecks.RunAsync(server);
 
 var clients = Enumerable.Range(0, 4).Select(_ => new NetworkService()).ToArray();
 var states = new GameState?[4];
@@ -76,6 +77,43 @@ for (int i = 0; i < clients.Length; i++)
 await All(s => s.Phase == GamePhase.Market && s.Round == 1 && s.ActiveIndex == 1
     && s.Players.All(p => p.Coins == 50), "начало партии");
 
+// Пятое подключение получает причину отказа. Четыре участника продолжают партию.
+var extra = new NetworkService();
+ProtocolError? full = null;
+extra.ErrorReceived += e => full = e;
+await extra.ConnectAsync("127.0.0.1", server.Port, "Гость", "guest@example.org", server.Fingerprint);
+await WaitFor(() => full?.Code == "RoomFull" && full.Command == "Join", "отказ пятому игроку");
+
+var errors = System.Threading.Channels.Channel.CreateUnbounded<ProtocolError>();
+int otherErrors = 0;
+clients[1].ErrorReceived += e => errors.Writer.TryWrite(e);
+foreach (var other in clients.Where(c => c != clients[1]))
+    other.ErrorReceived += _ => Interlocked.Increment(ref otherErrors);
+
+async Task CheckError(string json, string code, string? command = null)
+{
+    await clients[1].SendAsync(json);
+    var error = await errors.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+    if (error.Code != code || error.Command != command || string.IsNullOrWhiteSpace(error.Message))
+        throw new Exception($"Неожиданный ответ: {error}");
+}
+
+// После каждого отказа этот же игрок вправе сделать ход на том же соединении.
+await CheckError("{", "InvalidJson");
+await CheckError("[]", "InvalidMessage");
+await CheckError("""{"data":{}}""", "InvalidMessage");
+await CheckError("""{"type":"Test","data":{}}""", "UnknownCommand");
+await CheckError("""{"type":"Join","data":{}}""", "AlreadyJoined", "Join");
+await CheckError("""{"type":"Market","data":{}}""", "InvalidData", "Market");
+await CheckError("""{"type":"Market","data":{"cardIndexes":null}}""", "InvalidData", "Market");
+await CheckError("""{"type":"Market","data":{"cardIndexes":[-1]}}""", "InvalidData", "Market");
+await CheckError("""{"type":"Market","data":{"cardIndexes":[1,1]}}""", "InvalidData", "Market");
+await CheckError("""{"type":"Market","data":{"cardIndexes":["a"]}}""", "InvalidData", "Market");
+await CheckError("""{"type":"Market","type":"Market","data":{}}""", "InvalidJson");
+if (otherErrors != 0 || states.Any(s => s!.ActiveIndex != 1 || s.Players.Length != 4))
+    throw new Exception("Ошибка затронула других игроков или изменила очередь");
+Console.WriteLine("PASS: адресные ошибки, пятое подключение и сохранение очереди.");
+
 // Получение отказа на том же соединении означает, что предыдущая команда уже обработана.
 await clients[0].SendInspectAsync(1);
 await clients[0].SendBagAsync(new() { 0 }, "Сыр");
@@ -91,6 +129,9 @@ await clients[2].SendMarketAsync(new());
 await All(s => s.ActiveIndex == 3, "пропуск обмена");
 await clients[3].SendMarketAsync(new());
 await All(s => s.Phase == GamePhase.Packing && s.ActiveIndex == null, "сбор мешков");
+await CheckError("""{"type":"Bag","data":{"cardIndexes":[0],"announcedProduct":"Сыр","announcedCount":2}}""",
+    "InvalidData", "Bag");
+await WaitFor(() => rejected == 3, "отказ мешка вместе с Error");
 
 // Гарантированно ложное объявление позволяет проверить штраф независимо от раздачи.
 var card = hands[1][0];

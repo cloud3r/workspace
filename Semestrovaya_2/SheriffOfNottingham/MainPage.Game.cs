@@ -7,10 +7,35 @@ public partial class MainPage
     private readonly Dictionary<int, Border> _bagRows = new();
     private bool _bagPending;
     private bool _resultsShown;
+    private GameState? _lastState;
+    private string? _joinError;
 
     private void InitializeGameState()
     {
         SetBagControlsEnabled(false);
+        _networkService.ErrorReceived += error => OnUi(() =>
+        {
+            if (_resultsShown) return;
+            if (_lastState == null)
+            {
+                // При отказе во входе возвращаем форму с причиной, сохранив введённые поля.
+                _joinError = error.Message;
+                _networkService.Disconnect();
+                return;
+            }
+            if (_lastState.Phase == GamePhase.Waiting)
+            {
+                WaitingError.Text = error.Message;
+                WaitingError.IsVisible = true;
+                return;
+            }
+
+            // Разблокируем только те действия, которые разрешены последним состоянием сервера.
+            if (error.Command is "Market" or "Inspect" or "SkipInspect")
+                ShowState(_lastState);
+            ActionError.Text = error.Message;
+            ActionError.IsVisible = true;
+        });
         _networkService.StateReceived += state => OnUi(() => ShowState(state));
         _networkService.GameOverReceived += result => OnUi(async () => await ShowResultsAsync(result));
         _networkService.ConnectionClosed += () => OnUi(() =>
@@ -20,7 +45,9 @@ public partial class MainPage
             ClearTable();
             ConnectionLayout.IsVisible = ConnectButton.IsEnabled = true;
             WaitingLayout.IsVisible = false;
-            StatusLabel.Text = "Соединение с сервером закрыто.";
+            _lastState = null;
+            StatusLabel.Text = _joinError ?? "Соединение с сервером закрыто.";
+            _joinError = null;
             StatusLabel.IsVisible = true;
         });
     }
@@ -45,6 +72,8 @@ public partial class MainPage
     private void ShowState(GameState state)
     {
         if (_resultsShown) return;
+        _lastState = state;
+        WaitingError.IsVisible = ActionError.IsVisible = false;
         var players = state.Players;
         if (state.Phase == GamePhase.Waiting)
         {
